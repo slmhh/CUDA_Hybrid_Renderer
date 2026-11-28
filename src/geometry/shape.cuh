@@ -105,7 +105,7 @@ __host__ __device__ inline aabb shape_bbox(const shape& sh){
             return triangle_bbox(sh.tri);
         }
         default:
-            return aabb::empty;
+            return aabb();
     }
 }
 

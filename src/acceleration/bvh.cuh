@@ -1,9 +1,11 @@
 #ifndef BVH_CUH
 #define BVH_CUH
 
-#include"useful.cuh"
-#include"hittable_list.cuh"
-#include"aabb.cuh"
+#include"../geometry/shape.cuh"
+#include"../geometry/aabb.cuh"
+#include"../geometry/interval.cuh"
+#include"../geometry/hitrecord.cuh"
+#include"../gpu/cuda/useful.cuh"
 #include<algorithm>
 
 const int STACK_DEPTH = 64;
@@ -18,7 +20,7 @@ struct bvh_node{
     : bbox(),left(-1),right(-1),shape_start(0),shape_count(0){}
 };
 
-__host__ __device__ inline bool hit_bvh(const bvh_node* __restrict__ nodes,const shape* __restrict__ shapes,const ray& r,interval ray_t,hit_record& rec){
+__host__ __device__ inline bool hit_bvh(const bvh_node* __restrict__ nodes,const shape* __restrict__ shapes,const ray& r,interval ray_t,hit_record& rec,int& primitive_tests){
     int stack[STACK_DEPTH];
     int top = 0;
     stack[top++] = 0; // 根节点
@@ -37,6 +39,7 @@ __host__ __device__ inline bool hit_bvh(const bvh_node* __restrict__ nodes,const
         if(node.left < 0){
             for(int i = 0;i < node.shape_count;i++){
                 hit_record temp;
+                ++primitive_tests;
                 if(hit(shapes[node.shape_start + i],r,interval(ray_t.min,closest),temp)){
                     hit_anything = true;
                     closest = temp.t;

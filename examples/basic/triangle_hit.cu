@@ -1,4 +1,5 @@
 #include "../../src/geometry/shape.cuh"
+#include "../../src/acceleration/bvh.cuh"
 
 #include <cstdio>
 #include <vector>
@@ -8,8 +9,12 @@ __global__ void render_triangle(
     float3* output,
     int width,
     int height,
-    const shape* object,
-    int object_count
+    const shape* objects,
+    const bvh_node* nodes,
+    int object_count,
+    int* mismatch_count,
+    unsigned long long* bvh_primitive_tests,
+    unsigned long long* brute_primitive_tests
 ) {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -25,19 +30,58 @@ __global__ void render_triangle(
     // 相机位于原点，朝 -Z 方向观察。
     const ray r(point3(0.0f, 0.0f, 0.0f), vec3(u, v, -1.0f));
 
-    hit_record rec;
-    bool hit_anything = false;
+    // 先用 BVH 求最近交点。
+    hit_record bvh_rec;
+    int pixel_bvh_tests = 0;
+    int pixel_brute_tests = 0;
+    const bool bvh_hit = hit_bvh(
+        nodes,
+        objects,
+        r,
+        interval(0.01f, infinity),
+        bvh_rec,
+        pixel_bvh_tests
+    );
+
+    // 暴力遍历所有图元，作为正确性参考。
+    hit_record brute_rec;
+    bool brute_hit = false;
     float closest_so_far = infinity;
 
-    for(int i = 0;i < object_count;i++){
+    for (int i = 0; i < object_count; ++i) {
         hit_record temp_rec;
-
-        if(::hit(object[i],r,interval(0.001f,closest_so_far),temp_rec)){
-            hit_anything = true;
+        ++pixel_brute_tests;
+        if (::hit(
+                objects[i],
+                r,
+                interval(0.01f, closest_so_far),
+                temp_rec
+            )) {
+            brute_hit = true;
             closest_so_far = temp_rec.t;
-            rec = temp_rec;
+            brute_rec = temp_rec;
         }
     }
+
+    // 两种方法命中状态不同，或最近交点距离差异过大，都算不一致。
+    // 浮点计算允许很小的误差，所以距离比较使用容差。
+    const float t_tolerance = 1e-4f;
+    const bool hit_mismatch = (bvh_hit != brute_hit);
+    const bool t_mismatch =
+        bvh_hit &&
+        brute_hit &&
+        fabsf(bvh_rec.t - brute_rec.t) > t_tolerance;
+
+    if (hit_mismatch || t_mismatch) {
+        atomicAdd(mismatch_count, 1);
+    }
+
+    
+    atomicAdd(bvh_primitive_tests, pixel_bvh_tests);
+    atomicAdd(brute_primitive_tests, pixel_brute_tests);
+
+    // 暂时仍用 BVH 结果决定像素颜色。
+    const bool hit_anything = bvh_hit;
 
     const float3 color = hit_anything
         ? make_float3(1.0f, 0.0f, 0.0f)  // 命中：红色
@@ -46,29 +90,171 @@ __global__ void render_triangle(
     output[y * width + x] = color;
 }
 
+__global__ void benchmark_render(
+    float3* output,
+    int width,
+    int height,
+    const shape* objects,
+    const bvh_node* nodes,
+    int object_count,
+    bool use_bvh
+) {
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+
+    if (x >= width || y >= height) {
+        return;
+    }
+
+    const float u = (2.0f * (x + 0.5f) / width) - 1.0f;
+    const float v = 1.0f - (2.0f * (y + 0.5f) / height);
+    const ray r(point3(0.0f, 0.0f, 0.0f), vec3(u, v, -1.0f));
+
+    hit_record rec;
+    bool hit_anything = false;
+
+    if (use_bvh) {
+        int pixel_bvh_tests = 0;
+        hit_anything = hit_bvh(
+            nodes,
+            objects,
+            r,
+            interval(0.01f, infinity),
+            rec,
+            pixel_bvh_tests
+        );
+    } else {
+        float closest_so_far = infinity;
+
+        for (int i = 0; i < object_count; ++i) {
+            hit_record temp_rec;
+
+            if (::hit(
+                    objects[i],
+                    r,
+                    interval(0.01f, closest_so_far),
+                    temp_rec
+                )) {
+                hit_anything = true;
+                closest_so_far = temp_rec.t;
+                rec = temp_rec;
+            }
+        }
+    }
+
+    output[y * width + x] = hit_anything
+        ? make_float3(1.0f, 0.0f, 0.0f)
+        : make_float3(0.0f, 0.0f, 0.0f);
+}
+
 int main() {
-    constexpr int width = 256;
-    constexpr int height = 256;
+    constexpr int width = 1024;
+    constexpr int height = 1024;
     const size_t pixel_count = static_cast<size_t>(width) * height;
     const size_t image_bytes = pixel_count * sizeof(float3);
 
-    // 三个顶点位于 z=-1 平面，材质索引暂时只用于验证数据传递。
-    const shape object[] = {
+    std::cout << "width = " << width << "\n";
+    std::cout << "height = " << height << "\n";
+    // 包含前景三角形在内的总图元数。每轮测试只改这个值。
+    constexpr int target_primitive_count = 5000;
+    std::cout << "target_primitive_count = " << target_primitive_count << "\n";
+
+    std::vector<shape> host_objects;
+    host_objects.reserve(target_primitive_count);
+
+    // 保留一个前景三角形。
+    host_objects.push_back(
         make_triangle(
             point3(-0.5f, -0.5f, -1.0f),
             point3( 0.5f, -0.5f, -1.0f),
             point3( 0.0f,  0.5f, -1.0f),
             0
-        ),
-        make_sphere(point3(0.9f, -0.1f, -2.0f), 0.35f, 0)
-    };
-    int object_count = 2;
+        )
+    );
+
+    // 其余图元放置在相机前方的规则网格上。
+    // 规则、确定的场景便于复现不同规模下的结果。
+    const int sphere_count = target_primitive_count - 1;
+
+    int columns = 1;
+    while (columns * columns < sphere_count) {
+        ++columns;
+    }
+
+    const int rows = (sphere_count + columns - 1) / columns;
+
+    const float spacing_x = 7.0f / columns;
+    const float spacing_y = 4.0f / rows;
+    const float radius = 0.30f *
+        (spacing_x < spacing_y ? spacing_x : spacing_y);
+
+    for (int i = 0; i < sphere_count; ++i) {
+        const int row = i / columns;
+        const int col = i % columns;
+
+        const float x = -3.5f + (col + 0.5f) * spacing_x;
+        const float y = -2.0f + (row + 0.5f) * spacing_y;
+
+        host_objects.push_back(
+            make_sphere(
+                point3(x, y, -8.0f),
+                radius,
+                0
+            )
+        );
+    }
+
+
+    const int object_count = static_cast<int>(host_objects.size());
+
+    std::vector<aabb> host_bboxes;
+    host_bboxes.reserve(host_objects.size());
+    for (const shape& object : host_objects) {
+        host_bboxes.push_back(shape_bbox(object));
+    }
+
+    std::vector<bvh_node> host_nodes;
+    build_bvh(
+        host_nodes,
+        host_objects,
+        host_bboxes,
+        0,
+        object_count
+    );
 
     float3* device_output = nullptr;
     cudaMalloc(&device_output, image_bytes);
     shape* device_objects = nullptr;
-    cudaMalloc(&device_objects,sizeof(object));
-    cudaMemcpy(device_objects,object,sizeof(object),cudaMemcpyHostToDevice);
+    bvh_node* device_nodes = nullptr;
+    cudaMalloc(&device_objects,host_objects.size() * sizeof(shape));
+    cudaMemcpy(
+        device_objects,
+        host_objects.data(),
+        host_objects.size() * sizeof(shape),
+        cudaMemcpyHostToDevice
+    );
+
+    cudaMalloc(&device_nodes,host_nodes.size() * sizeof(bvh_node));
+    cudaMemcpy(
+        device_nodes,
+        host_nodes.data(),
+        host_nodes.size() * sizeof(bvh_node),
+        cudaMemcpyHostToDevice
+    );
+
+    unsigned long long* device_bvh_primitive_tests = nullptr;
+    unsigned long long* device_brute_primitive_tests = nullptr;
+
+    cudaMalloc(&device_bvh_primitive_tests, sizeof(unsigned long long));
+    cudaMalloc(&device_brute_primitive_tests, sizeof(unsigned long long));
+
+    cudaMemset(device_bvh_primitive_tests, 0, sizeof(unsigned long long));
+    cudaMemset(device_brute_primitive_tests, 0, sizeof(unsigned long long));
+
+    
+    int* device_mismatch_count = nullptr;
+    cudaMalloc(&device_mismatch_count, sizeof(int));
+    cudaMemset(device_mismatch_count, 0, sizeof(int));
 
     constexpr int block_size = 16;
     const dim3 block(block_size, block_size);
@@ -77,10 +263,143 @@ int main() {
         (height + block_size - 1) / block_size
     );
 
+    constexpr int warmup_iterations = 5;
+    constexpr int timed_iterations = 1000;
+    constexpr int benchmark_rounds = 7;
+
+    cudaEvent_t start_event;
+    cudaEvent_t stop_event;
+    cudaEventCreate(&start_event);
+    cudaEventCreate(&stop_event);
+
+    // 先预热两个分支，避免首次启动开销影响测量。
+    for (int i = 0; i < warmup_iterations; ++i) {
+        benchmark_render<<<grid, block>>>(
+            device_output, width, height,
+            device_objects, device_nodes, object_count, true
+        );
+    }
+    for (int i = 0; i < warmup_iterations; ++i) {
+        benchmark_render<<<grid, block>>>(
+            device_output, width, height,
+            device_objects, device_nodes, object_count, false
+        );
+    }
+    cudaDeviceSynchronize();
+
+    // 计时 BVH kernel。
+    std::vector<float> bvh_times(benchmark_rounds);
+    std::vector<float> brute_times(benchmark_rounds);
+
+    for (int round = 0; round < benchmark_rounds; ++round) {
+        // 本轮测 BVH：连续运行 timed_iterations 次，再求单次平均时间。
+        cudaEventRecord(start_event);
+        for (int i = 0; i < timed_iterations; ++i) {
+            benchmark_render<<<grid, block>>>(
+                device_output, width, height,
+                device_objects, device_nodes, object_count, true
+            );
+        }
+        cudaEventRecord(stop_event);
+        cudaEventSynchronize(stop_event);
+
+        float total_ms = 0.0f;
+        cudaEventElapsedTime(&total_ms, start_event, stop_event);
+        bvh_times[round] = total_ms / timed_iterations;
+
+        // 本轮测暴力遍历。
+        cudaEventRecord(start_event);
+        for (int i = 0; i < timed_iterations; ++i) {
+            benchmark_render<<<grid, block>>>(
+                device_output, width, height,
+                device_objects, device_nodes, object_count, false
+            );
+        }
+        cudaEventRecord(stop_event);
+        cudaEventSynchronize(stop_event);
+
+        total_ms = 0.0f;
+        cudaEventElapsedTime(&total_ms, start_event, stop_event);
+        brute_times[round] = total_ms / timed_iterations;
+
+        std::printf(
+            "Round %d: BVH %.4f ms, brute force %.4f ms\n",
+            round + 1,
+            bvh_times[round],
+            brute_times[round]
+        );
+    }
+
+    // 排序后取中间值，降低个别快慢轮次对结果的影响。
+    std::sort(bvh_times.begin(), bvh_times.end());
+    std::sort(brute_times.begin(), brute_times.end());
+
+    const float bvh_median_ms = bvh_times[benchmark_rounds / 2];
+    const float brute_median_ms = brute_times[benchmark_rounds / 2];
+
+    std::printf("BVH median kernel time: %.4f ms\n", bvh_median_ms);
+    std::printf("Brute-force median kernel time: %.4f ms\n", brute_median_ms);
+    std::printf("Median kernel speedup: %.2fx\n", brute_median_ms / bvh_median_ms);
+
+    cudaEventDestroy(start_event);
+    cudaEventDestroy(stop_event);
+
     render_triangle<<<grid, block>>>(
-        device_output, width, height, device_objects,object_count
+        device_output, width, height,device_objects,device_nodes,object_count,device_mismatch_count,
+        device_bvh_primitive_tests,
+        device_brute_primitive_tests
     );
     cudaDeviceSynchronize();
+
+    int host_mismatch_count = 0;
+    cudaMemcpy(
+        &host_mismatch_count,
+        device_mismatch_count,
+        sizeof(int),
+        cudaMemcpyDeviceToHost
+    );
+
+    std::printf(
+        "BVH / brute-force mismatches: %d\n",
+        host_mismatch_count
+    );
+
+    unsigned long long host_bvh_primitive_tests = 0;
+    unsigned long long host_brute_primitive_tests = 0;
+
+    cudaMemcpy(
+        &host_bvh_primitive_tests,
+        device_bvh_primitive_tests,
+        sizeof(unsigned long long),
+        cudaMemcpyDeviceToHost
+    );
+
+    cudaMemcpy(
+        &host_brute_primitive_tests,
+        device_brute_primitive_tests,
+        sizeof(unsigned long long),
+        cudaMemcpyDeviceToHost
+    );
+
+    std::printf(
+        "BVH primitive tests: %llu\n",
+        host_bvh_primitive_tests
+    );
+    std::printf(
+        "Brute-force primitive tests: %llu\n",
+        host_brute_primitive_tests
+    );
+
+    if (host_brute_primitive_tests > 0) {
+        const double reduction =
+            100.0 * (
+                1.0 -
+                static_cast<double>(host_bvh_primitive_tests) /
+                host_brute_primitive_tests
+            );
+
+        std::printf("Primitive-test reduction: %.2f%%\n", reduction);
+    }
 
     std::vector<float3> host_output(pixel_count);
     cudaMemcpy(
@@ -105,9 +424,14 @@ int main() {
         std::fprintf(file, "%d %d %d\n", red, green, blue);
     }
 
+
     std::fclose(file);
     cudaFree(device_output);
     cudaFree(device_objects);
+    cudaFree(device_nodes);
+    cudaFree(device_mismatch_count);
+    cudaFree(device_bvh_primitive_tests);
+    cudaFree(device_brute_primitive_tests);
 
     std::printf("已生成 triangle_hit.ppm\n");
     return 0;
