@@ -1,7 +1,7 @@
 #ifndef INTERVAL_CUH
 #define INTERVAL_CUH
 
-#include"useful.cuh"
+#include"../gpu/cuda/useful.cuh"
 
 struct interval{
     float min,max;

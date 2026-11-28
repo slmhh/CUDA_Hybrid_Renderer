@@ -44,10 +44,10 @@ __device__ inline int random_int(curandState* __restrict__ state,int min,int max
 }
 
 // 头文件
-#include"vec3.cuh"
-#include"ray.cuh"
-#include"interval.cuh"
-#include"hitrecord.cuh"
-#include"color.cuh"
+#include"../../geometry/vec3.cuh"
+#include"../../geometry/ray.cuh"
+#include"../../geometry/interval.cuh"
+#include"../../geometry/hitrecord.cuh"
+#include"../../rendering/path_tracer/color.cuh"
 
 #endif

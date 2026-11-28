@@ -1,7 +1,7 @@
 #ifndef AABB_CUH
 #define AABB_CUH
 
-#include"useful.cuh"
+#include"../gpu/cuda/useful.cuh"
 
 struct aabb{
     interval x,y,z;

@@ -1,0 +1,54 @@
+#ifndef TRIANGLE_CUH
+#define TRIANGLE_CUH
+
+#include "hitrecord.cuh"
+
+struct triangle{
+    point3 v0;
+    point3 v1;
+    point3 v2;
+    int material_index;
+};
+
+// 使用 Möller–Trumbore 算法判断射线是否命中三角形
+__host__ __device__ inline bool hit_triangle(const triangle& tri,const ray& r,interval ray_t,hit_record& rec){
+    const vec3 E1 = tri.v1 - tri.v0;
+    const vec3 E2 = tri.v2 - tri.v0;
+    const vec3 S  = r.origin - tri.v0;
+
+    const vec3 H = cross(r.direction,E2);
+    const float a = dot(H,E1);
+    // a < eps,三角形退化或者射线平行三角形
+    if(fabs(a) < 1e-8f){
+        return false;
+    }
+
+    const vec3 Q = cross(S,E1);
+    const float f = 1.0f / a;  
+
+    const float u = f * dot(H,S);
+    if(u < 0.0f || u > 1.0f){
+        return false;
+    }
+
+    const float v = f * dot(Q,r.direction);
+    if(v < 0.0f || u + v > 1.0f){
+        return false;
+    }
+
+    const float t = f * dot(Q,E2);
+    if(t <= ray_t.min || t >= ray_t.max){
+        return false;
+    }
+
+    rec.t = t;
+    rec.p = r.at(t);
+    rec.material_index = tri.material_index;
+
+    const vec3 outward_normal = unit_vector(cross(E1,E2));
+    rec.set_face_normal(r,outward_normal);
+
+    return true;
+}
+
+#endif

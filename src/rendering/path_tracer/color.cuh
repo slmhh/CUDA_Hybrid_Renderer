@@ -1,7 +1,7 @@
 #ifndef COLOR_CUH
 #define COLOR_CUH
 
-#include"useful.cuh"
+#include"../../gpu/cuda/useful.cuh"
 #include<iostream>
 
 using color = vec3;

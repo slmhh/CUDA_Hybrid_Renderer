@@ -1,7 +1,7 @@
 #ifndef HITRECORD_CUH
 #define HITRECORD_CUH
 
-#include"useful.cuh"
+#include"../gpu/cuda/useful.cuh"
 #include"ray.cuh"
 #include"interval.cuh"
 

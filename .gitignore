@@ -4,4 +4,7 @@
 *.ptx
 *.cubin
 *.fatbin
-tech_stack.md
+/docs/plan
+*.ppm
+/examples/basic/build
+/examples/basic/results
