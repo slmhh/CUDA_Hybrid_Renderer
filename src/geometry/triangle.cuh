@@ -2,6 +2,7 @@
 #define TRIANGLE_CUH
 
 #include "hitrecord.cuh"
+#include "aabb.cuh"
 
 struct triangle{
     point3 v0;
@@ -49,6 +50,19 @@ __host__ __device__ inline bool hit_triangle(const triangle& tri,const ray& r,in
     rec.set_face_normal(r,outward_normal);
 
     return true;
+}
+
+// 计算三角形的层次包围盒
+__host__ __device__ inline aabb triangle_bbox(const triangle& tri){
+    const float min_x = fminf(tri.v0.x,fminf(tri.v1.x,tri.v2.x));
+    const float min_y = fminf(tri.v0.y,fminf(tri.v1.y,tri.v2.y));
+    const float min_z = fminf(tri.v0.z,fminf(tri.v1.z,tri.v2.z));
+
+    const float max_x = fmaxf(tri.v0.x,fmaxf(tri.v1.x,tri.v2.x));
+    const float max_y = fmaxf(tri.v0.y,fmaxf(tri.v1.y,tri.v2.y));
+    const float max_z = fmaxf(tri.v0.z,fmaxf(tri.v1.z,tri.v2.z));
+
+    return aabb(point3(min_x,min_y,min_z),point3(max_x,max_y,max_z));
 }
 
 #endif

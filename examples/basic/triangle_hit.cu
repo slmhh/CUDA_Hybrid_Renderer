@@ -1,4 +1,4 @@
-#include "../../src/geometry/triangle.cuh"
+#include "../../src/geometry/shape.cuh"
 
 #include <cstdio>
 #include <vector>
@@ -8,7 +8,8 @@ __global__ void render_triangle(
     float3* output,
     int width,
     int height,
-    triangle tri
+    const shape* object,
+    int object_count
 ) {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -25,14 +26,20 @@ __global__ void render_triangle(
     const ray r(point3(0.0f, 0.0f, 0.0f), vec3(u, v, -1.0f));
 
     hit_record rec;
-    const bool hit = hit_triangle(
-        tri,
-        r,
-        interval(0.001f, infinity),
-        rec
-    );
+    bool hit_anything = false;
+    float closest_so_far = infinity;
 
-    const float3 color = hit
+    for(int i = 0;i < object_count;i++){
+        hit_record temp_rec;
+
+        if(::hit(object[i],r,interval(0.001f,closest_so_far),temp_rec)){
+            hit_anything = true;
+            closest_so_far = temp_rec.t;
+            rec = temp_rec;
+        }
+    }
+
+    const float3 color = hit_anything
         ? make_float3(1.0f, 0.0f, 0.0f)  // 命中：红色
         : make_float3(0.0f, 0.0f, 0.0f); // 未命中：黑色
 
@@ -46,15 +53,22 @@ int main() {
     const size_t image_bytes = pixel_count * sizeof(float3);
 
     // 三个顶点位于 z=-1 平面，材质索引暂时只用于验证数据传递。
-    const triangle tri{
-        point3(-0.5f, -0.5f, -1.0f),
-        point3( 0.5f, -0.5f, -1.0f),
-        point3( 0.0f,  0.5f, -1.0f),
-        0
+    const shape object[] = {
+        make_triangle(
+            point3(-0.5f, -0.5f, -1.0f),
+            point3( 0.5f, -0.5f, -1.0f),
+            point3( 0.0f,  0.5f, -1.0f),
+            0
+        ),
+        make_sphere(point3(0.9f, -0.1f, -2.0f), 0.35f, 0)
     };
+    int object_count = 2;
 
     float3* device_output = nullptr;
     cudaMalloc(&device_output, image_bytes);
+    shape* device_objects = nullptr;
+    cudaMalloc(&device_objects,sizeof(object));
+    cudaMemcpy(device_objects,object,sizeof(object),cudaMemcpyHostToDevice);
 
     constexpr int block_size = 16;
     const dim3 block(block_size, block_size);
@@ -64,7 +78,7 @@ int main() {
     );
 
     render_triangle<<<grid, block>>>(
-        device_output, width, height, tri
+        device_output, width, height, device_objects,object_count
     );
     cudaDeviceSynchronize();
 
@@ -93,6 +107,7 @@ int main() {
 
     std::fclose(file);
     cudaFree(device_output);
+    cudaFree(device_objects);
 
     std::printf("已生成 triangle_hit.ppm\n");
     return 0;

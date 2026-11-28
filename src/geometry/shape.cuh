@@ -3,10 +3,12 @@
 
 #include"hitrecord.cuh"
 #include"aabb.cuh"
+#include"triangle.cuh"
 
 // 形状枚举
 enum ShapeType{
-    SPHERE = 0
+    SPHERE = 0,
+    TRIANGLE = 1
 };
 
 // 形状数据
@@ -21,12 +23,12 @@ struct shape{
     int material_index;
     union{
         sphere_data s;
+        triangle tri;
     };
     __host__ __device__ shape() : type(SPHERE), material_index(0), s{} {}
 };
 
 // 击中函数
-
 __host__ __device__ inline bool hit_sphere(const sphere_data& s,const ray& r,interval ray_t,hit_record& rec){
     vec3 cq = s.center - r.origin;
     float a = r.direction.length_squared();
@@ -57,11 +59,21 @@ __host__ __device__ inline bool hit_sphere(const sphere_data& s,const ray& r,int
 }
 
 // 构造函数
+// 球形构造函数
 inline shape make_sphere(const point3& center,float radius,int mat_idx){
     shape sh;
     sh.type = SPHERE;
     sh.material_index = mat_idx;
     sh.s = {center,radius};
+    return sh;
+}
+
+// 三角形构造函数
+inline shape make_triangle(const point3& v0,const point3&v1,const point3& v2,int mat_idx){
+    shape sh;
+    sh.type = TRIANGLE;
+    sh.material_index = mat_idx;
+    sh.tri = {v0,v1,v2,mat_idx};
     return sh;
 }
 
@@ -71,6 +83,8 @@ __host__ __device__ inline bool hit(const shape& sh,const ray& r,interval ray_t,
     switch(sh.type){
         case SPHERE:
             result = hit_sphere(sh.s,r,ray_t,rec);break;
+        case TRIANGLE:
+            result = hit_triangle(sh.tri,r,ray_t,rec);break;
         default: break;
     }
     if(result){
@@ -79,9 +93,20 @@ __host__ __device__ inline bool hit(const shape& sh,const ray& r,interval ray_t,
     return result;
 }
 
-__host__ __device__ inline aabb shape_bbox(const shape& s){
-    point3 rvec(s.s.radius,s.s.radius,s.s.radius);
-    return aabb(s.s.center - rvec,s.s.center + rvec);
+// 按图元类型返回包围盒
+__host__ __device__ inline aabb shape_bbox(const shape& sh){
+    switch(sh.type){
+        case SPHERE:{
+            const point3 radius_vec(sh.s.radius,sh.s.radius,sh.s.radius);
+            return aabb(sh.s.center - radius_vec,sh.s.center + radius_vec);
+        
+        }
+        case TRIANGLE:{
+            return triangle_bbox(sh.tri);
+        }
+        default:
+            return aabb::empty;
+    }
 }
 
 #endif
