@@ -151,7 +151,13 @@ int main() {
     // 不同物体使用不同材质；三角形面按立方体/地面分配材质。
     std::vector<material> host_materials;
     host_materials.push_back(make_lambertian(color(0.75f, 0.32f, 0.16f))); // 立方体
-    host_materials.push_back(make_lambertian(color(0.62f, 0.64f, 0.68f))); // 地面
+    host_materials.push_back(
+    make_uv_checker_lambertian(
+        color(0.88f, 0.88f, 0.88f),
+        color(0.12f, 0.12f, 0.12f),
+        8.0f
+    )
+); // 地面棋盘格
     host_materials.push_back(make_metal(color(0.72f, 0.82f, 0.95f), 0.04f)); // 金属球
     host_materials.push_back(make_dielectric(1.5f)); // 玻璃球
     host_materials.push_back(make_lambertian(color(0.22f, 0.65f, 0.30f))); // 绿色球

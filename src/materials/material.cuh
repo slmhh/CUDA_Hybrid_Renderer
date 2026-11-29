@@ -14,9 +14,20 @@ struct material{
     color albedo;
     float fuzz;
     float ir;
+    bool use_uv_checker;    // 是否启用棋盘格
+    float checker_scale;    // UV 每个方向分成多少格
+    color checker_color_a;
+    color checker_color_b;  // 两种交替出现的颜色
 
     __host__ __device__ material()
-        : type(LAMBERTIAN), albedo(1.0f, 1.0f, 1.0f), fuzz(0.0f), ir(1.0f) {}
+        : type(LAMBERTIAN), 
+        albedo(1.0f, 1.0f, 1.0f),
+        fuzz(0.0f),
+        ir(1.0f),
+        use_uv_checker(false),
+        checker_scale(8.0f),
+        checker_color_a(1.0f,1.0f,1.0f),
+        checker_color_b(0.1f,0.1f,0.1f) {}
 };
 
 inline material make_lambertian(const color& a) {
@@ -38,6 +49,17 @@ inline material make_dielectric(float index_of_refraction) {
     material m;
     m.type = DIELECTRIC;
     m.ir = index_of_refraction;
+    return m;
+}
+
+inline material make_uv_checker_lambertian(const color& color_a,const color& color_b,float scale){
+    material m;
+    m.type = LAMBERTIAN;
+    m.albedo = color(1.0f,1.0f,1.0f);
+    m.use_uv_checker = true;
+    m.checker_scale  = (scale > 0.0f) ? scale : 1.0f;
+    m.checker_color_a = color_a;
+    m.checker_color_b = color_b;
     return m;
 }
 
@@ -63,7 +85,17 @@ __device__ inline bool scatter(const material& mat,
                 scatter_direction = rec.normal;
             }
             scattered = ray(rec.p, scatter_direction);
-            attenuation = mat.albedo;
+            
+            color surface_color = mat.albedo;
+            if(mat.use_uv_checker){
+                // 把UV 坐标转换为编号
+                const int u_cell = static_cast<int>(floorf(rec.uv.x * mat.checker_scale));
+                const int v_cell = static_cast<int>(floorf(rec.uv.y * mat.checker_scale));
+                
+                // 交替取颜色
+                surface_color = ((u_cell + v_cell) & 1) ? mat.checker_color_a : mat.checker_color_b;
+            }
+            attenuation = surface_color;
             return true;
         }
         case METAL:{
