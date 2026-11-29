@@ -119,6 +119,29 @@ int main() {
         }
     );
 
+    // 立方体每个面使用 4 个独立顶点，按面设置 0–1 的 UV。
+    for (int face = 0; face < 6; ++face) {
+        const int base = face * 4;
+
+        if (face == 1) {
+            cube_mesh.vertices[base + 0].uv = make_float2(0.0f, 0.0f);
+            cube_mesh.vertices[base + 1].uv = make_float2(1.0f, 1.0f);
+            cube_mesh.vertices[base + 2].uv = make_float2(1.0f, 0.0f);
+            cube_mesh.vertices[base + 3].uv = make_float2(0.0f, 1.0f);
+        } else {
+            cube_mesh.vertices[base + 0].uv = make_float2(0.0f, 0.0f);
+            cube_mesh.vertices[base + 1].uv = make_float2(1.0f, 0.0f);
+            cube_mesh.vertices[base + 2].uv = make_float2(1.0f, 1.0f);
+            cube_mesh.vertices[base + 3].uv = make_float2(0.0f, 1.0f);
+        }
+    }
+
+    // 地面四个顶点也映射到完整的 0–1 区域。
+    cube_mesh.vertices[floor_vertex_start + 0].uv = make_float2(0.0f, 0.0f);
+    cube_mesh.vertices[floor_vertex_start + 1].uv = make_float2(1.0f, 0.0f);
+    cube_mesh.vertices[floor_vertex_start + 2].uv = make_float2(1.0f, 1.0f);
+    cube_mesh.vertices[floor_vertex_start + 3].uv = make_float2(0.0f, 1.0f);
+
     if (!cube_mesh.valid()) {
         std::fprintf(stderr, "Cube mesh indices are invalid.\n");
         return 1;

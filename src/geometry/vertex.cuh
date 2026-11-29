@@ -7,10 +7,11 @@
 struct vertex{
     point3 position;
     vec3 normal;
+    float2 uv; // 顶点对于的纹理坐标
 
-    __host__ __device__ vertex() : position(),normal(){}
+    __host__ __device__ vertex() : position(),normal(),uv{0.0f,0.0f}{}
 
-    __host__ __device__ vertex(const point3& p) : position(p),normal(0.0f,0.0f,0.0f){}
+    __host__ __device__ vertex(const point3& p) : position(p),normal(0.0f,0.0f,0.0f),uv{0.0f,0.0f}{}
 };
 
 #endif

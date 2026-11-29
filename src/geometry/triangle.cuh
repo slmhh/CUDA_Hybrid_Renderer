@@ -51,6 +51,10 @@ __host__ __device__ inline bool hit_triangle(const triangle& tri,const vertex* v
         return false;
     }
 
+    // Möller–Trumbore 的 u、v 分别是顶点 1、2 的权重,剩余权重属于顶点 0，三者之和为 1。
+    const float w0 = 1.0f - u - v;
+    rec.uv.x = w0 * vertex0.uv.x + u * vertex1.uv.x + v * vertex2.uv.x;
+    rec.uv.y = w0 * vertex0.uv.y + u * vertex1.uv.y + v * vertex2.uv.y;
     rec.t = t;
     rec.p = r.at(t);
     rec.material_index = tri.material_index;

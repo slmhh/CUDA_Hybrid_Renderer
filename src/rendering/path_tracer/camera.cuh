@@ -101,7 +101,7 @@ struct camera{
                 color sky = (1.0f - a) * color(1.0f, 1.0f, 1.0f) + a * color(0.5f, 0.7f, 1.0f);
                 return accumulated * sky;
             }
-    
+
             ray scattered;
             color attenuation;
             if (!scatter(world.materials[rec.material_index], r, rec, attenuation, scattered, state)) {

@@ -13,6 +13,7 @@ struct hit_record{
     vec3 geometric_normal;
     int material_index;
     float t;
+    float2 uv{0.0f,0.0f};
     bool front_face;
 
     __host__ __device__ void set_face_normal(const ray& r,const vec3 & outward_normal){
