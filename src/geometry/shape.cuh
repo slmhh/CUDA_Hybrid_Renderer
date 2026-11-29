@@ -78,7 +78,7 @@ inline shape make_triangle(int i0,int i1,int i2,int mat_idx){
 }
 
 // 统一入口
-__host__ __device__ inline bool hit(const shape& sh,const point3* vertices,const ray& r,interval ray_t,hit_record& rec){
+__host__ __device__ inline bool hit(const shape& sh,const vertex* vertices,const ray& r,interval ray_t,hit_record& rec){
     bool result = false;
     switch(sh.type){
         case SPHERE:
@@ -94,7 +94,7 @@ __host__ __device__ inline bool hit(const shape& sh,const point3* vertices,const
 }
 
 // 按图元类型返回包围盒
-__host__ __device__ inline aabb shape_bbox(const shape& sh,const point3* vertices){
+__host__ __device__ inline aabb shape_bbox(const shape& sh,const vertex* vertices){
     switch(sh.type){
         case SPHERE:{
             const point3 radius_vec(sh.s.radius,sh.s.radius,sh.s.radius);

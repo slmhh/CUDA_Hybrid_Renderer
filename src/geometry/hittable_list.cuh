@@ -10,7 +10,7 @@
 struct hittable_list{
     shape* objects;
     material* materials;
-    const point3* vertices;
+    const vertex* vertices;
     int count;
     int material_count;
     

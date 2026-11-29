@@ -7,7 +7,10 @@
 
 struct hit_record{
     point3 p;
+
+    // normal 用于材质散射；geometric_normal 用于记录面的朝向
     vec3 normal;
+    vec3 geometric_normal;
     int material_index;
     float t;
     bool front_face;
@@ -16,6 +19,8 @@ struct hit_record{
         // 设置法线方向
         // 注意：outward_normal参数必须是单位向量
         front_face = dot(r.direction,outward_normal) < 0;
+
+        geometric_normal = front_face ? outward_normal : -outward_normal;
         normal = front_face ? outward_normal : -outward_normal;
     }
 };

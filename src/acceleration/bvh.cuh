@@ -24,7 +24,7 @@ __host__ __device__ inline bool hit_bvh(
     const bvh_node* __restrict__ nodes,
     int shape_count,
     const shape* __restrict__ shapes,
-    const point3* vertices,
+    const vertex* vertices,
     const ray& r,
     interval ray_t,
     hit_record& rec,
@@ -96,7 +96,7 @@ __host__ __device__ inline bool hit_bvh(
 int build_bvh(std::vector<bvh_node>& nodes,
               std::vector<shape>&    shapes,
               std::vector<aabb>&     bboxes,
-              const point3* vertices,
+              const vertex* vertices,
               int start,int end){
     
     if(start >= end){

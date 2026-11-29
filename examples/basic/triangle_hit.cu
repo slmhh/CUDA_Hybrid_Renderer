@@ -12,7 +12,7 @@ __global__ void render_triangle(
     int width,
     int height,
     const shape* objects,
-    const point3* vertices,
+    const vertex* vertices,
     const bvh_node* nodes,
     int object_count,
     int* mismatch_count,
@@ -105,7 +105,7 @@ __global__ void benchmark_render(
     int width,
     int height,
     const shape* objects,
-    const point3* vertices,
+    const vertex* vertices,
     const bvh_node* nodes,
     int object_count,
     bool use_bvh
@@ -238,6 +238,7 @@ int main() {
         std::fprintf(stderr, "Mesh 顶点索引无效\n");
         return 1;
     }
+    mesh_data.compute_vertex_normals();
 
     // shape 中的三角形只保存顶点索引，不复制顶点位置。
     std::vector<shape> host_objects;
@@ -275,7 +276,7 @@ int main() {
     float3* device_output = nullptr;
     cudaMalloc(&device_output, image_bytes);
     shape* device_objects = nullptr;
-    point3* device_vertices = nullptr;
+    vertex* device_vertices = nullptr;
     bvh_node* device_nodes = nullptr;
     cudaMalloc(&device_objects,host_objects.size() * sizeof(shape));
     cudaMemcpy(
@@ -287,12 +288,12 @@ int main() {
 
     cudaMalloc(
         &device_vertices,
-        mesh_data.vertices.size() * sizeof(point3)
+        mesh_data.vertices.size() * sizeof(vertex)
     );
     cudaMemcpy(
         device_vertices,
         mesh_data.vertices.data(),
-        mesh_data.vertices.size() * sizeof(point3),
+        mesh_data.vertices.size() * sizeof(vertex),
         cudaMemcpyHostToDevice
     );
 

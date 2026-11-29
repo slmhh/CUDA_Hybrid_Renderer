@@ -2,11 +2,11 @@
 #define MESH_CUH
 
 #include<vector>
-#include"vec3.cuh"
+#include"vertex.cuh"
 #include"triangle.cuh"
 
 struct mesh{
-    std::vector<point3> vertices;   // 顶点数据
+    std::vector<vertex> vertices;   // 顶点数据
     std::vector<int> indices;       // 顶点数组的下标，每三个索引为一个三角形
 
     bool valid() const{
@@ -24,6 +24,35 @@ struct mesh{
 
     size_t triangle_count() const {
         return indices.size() / 3;
+    }
+
+    // 根据网格三角形计算面积加权的顶点法线,调用前必须保证 valid() 为 true。
+    void compute_vertex_normals(){
+        for(vertex& v : vertices){
+            v.normal = vec3(0.0f,0.0f,0.0f);
+        }
+
+        for(size_t i = 0;i < indices.size();i += 3){
+            const int i0 = indices[i];
+            const int i1 = indices[i + 1];
+            const int i2 = indices[i + 2];
+
+            const point3& p0 = vertices[i0].position;
+            const point3& p1 = vertices[i1].position;
+            const point3& p2 = vertices[i2].position;
+
+            const vec3 face_normal = cross(p1 - p0,p2 - p0);
+
+            vertices[i0].normal += face_normal;
+            vertices[i1].normal += face_normal;
+            vertices[i2].normal += face_normal;
+        }
+
+        for(auto& v : vertices){
+            if(!v.normal.near_zero()){
+                v.normal = unit_vector(v.normal);
+            }
+        }
     }
 };
 

@@ -2,6 +2,7 @@
 #define TRIANGLE_CUH
 
 #include "hitrecord.cuh"
+#include "vertex.cuh"
 #include "aabb.cuh"
 
 struct triangle{
@@ -12,10 +13,14 @@ struct triangle{
 };
 
 // 使用 Möller–Trumbore 算法判断射线是否命中三角形
-__host__ __device__ inline bool hit_triangle(const triangle& tri,const point3* vertices,const ray& r,interval ray_t,hit_record& rec){
-    const point3& v0 = vertices[tri.i0];
-    const point3& v1 = vertices[tri.i1];
-    const point3& v2 = vertices[tri.i2];
+__host__ __device__ inline bool hit_triangle(const triangle& tri,const vertex* vertices,const ray& r,interval ray_t,hit_record& rec){
+    const vertex& vertex0 = vertices[tri.i0];
+    const vertex& vertex1 = vertices[tri.i1];
+    const vertex& vertex2 = vertices[tri.i2];
+    
+    const point3& v0 = vertex0.position;
+    const point3& v1 = vertex1.position;
+    const point3& v2 = vertex2.position;
 
     const vec3 E1 = v1 - v0;
     const vec3 E2 = v2 - v0;
@@ -53,14 +58,28 @@ __host__ __device__ inline bool hit_triangle(const triangle& tri,const point3* v
     const vec3 outward_normal = unit_vector(cross(E1,E2));
     rec.set_face_normal(r,outward_normal);
 
+    vec3 interpolated_normal = (1.0f - u - v) * vertex0.normal + u * vertex1.normal + v * vertex2.normal;
+    // 顶点法线尚未生成或插值退化时，退回几何法线。
+    if(interpolated_normal.near_zero()){
+        interpolated_normal = outward_normal;
+    }
+    else{
+        interpolated_normal = unit_vector(interpolated_normal);
+    }
+
+    // 保证着色法线与三角形几何法线处于同一半球
+    if(dot(interpolated_normal,outward_normal) < 0.0f){
+        interpolated_normal = -interpolated_normal;
+    }
+    rec.normal = rec.front_face ? interpolated_normal : -interpolated_normal;
     return true;
 }
 
 // 计算三角形的层次包围盒
-__host__ __device__ inline aabb triangle_bbox(const triangle& tri,const point3* vertices){
-    const point3& v0 = vertices[tri.i0];
-    const point3& v1 = vertices[tri.i1];
-    const point3& v2 = vertices[tri.i2];
+__host__ __device__ inline aabb triangle_bbox(const triangle& tri,const vertex* vertices){
+    const point3& v0 = vertices[tri.i0].position;
+    const point3& v1 = vertices[tri.i1].position;
+    const point3& v2 = vertices[tri.i2].position;
 
     const float min_x = fminf(v0.x,fminf(v1.x,v2.x));
     const float min_y = fminf(v0.y,fminf(v1.y,v2.y));
