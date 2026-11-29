@@ -14,7 +14,8 @@ __global__ void render_triangle(
     int object_count,
     int* mismatch_count,
     unsigned long long* bvh_primitive_tests,
-    unsigned long long* brute_primitive_tests
+    unsigned long long* brute_primitive_tests,
+    int* stack_overflow_count
 ) {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -34,13 +35,16 @@ __global__ void render_triangle(
     hit_record bvh_rec;
     int pixel_bvh_tests = 0;
     int pixel_brute_tests = 0;
+    int pixel_stack_overflows = 0;
     const bool bvh_hit = hit_bvh(
         nodes,
+        object_count,
         objects,
         r,
         interval(0.01f, infinity),
         bvh_rec,
-        pixel_bvh_tests
+        pixel_bvh_tests,
+        pixel_stack_overflows
     );
 
     // 暴力遍历所有图元，作为正确性参考。
@@ -79,6 +83,7 @@ __global__ void render_triangle(
     
     atomicAdd(bvh_primitive_tests, pixel_bvh_tests);
     atomicAdd(brute_primitive_tests, pixel_brute_tests);
+    atomicAdd(stack_overflow_count, pixel_stack_overflows);
 
     // 暂时仍用 BVH 结果决定像素颜色。
     const bool hit_anything = bvh_hit;
@@ -115,13 +120,16 @@ __global__ void benchmark_render(
 
     if (use_bvh) {
         int pixel_bvh_tests = 0;
+        int pixel_stack_overflows = 0;
         hit_anything = hit_bvh(
             nodes,
+            object_count,
             objects,
             r,
             interval(0.01f, infinity),
             rec,
-            pixel_bvh_tests
+            pixel_bvh_tests,
+            pixel_stack_overflows
         );
     } else {
         float closest_so_far = infinity;
@@ -155,55 +163,52 @@ int main() {
 
     std::cout << "width = " << width << "\n";
     std::cout << "height = " << height << "\n";
-    // 包含前景三角形在内的总图元数。每轮测试只改这个值。
+    // 三角形网格的总图元数。可设为 1000 或 5000。
     constexpr int target_primitive_count = 5000;
     std::cout << "target_primitive_count = " << target_primitive_count << "\n";
 
     std::vector<shape> host_objects;
     host_objects.reserve(target_primitive_count);
 
-    // 保留一个前景三角形。
-    host_objects.push_back(
-        make_triangle(
-            point3(-0.5f, -0.5f, -1.0f),
-            point3( 0.5f, -0.5f, -1.0f),
-            point3( 0.0f,  0.5f, -1.0f),
-            0
-        )
-    );
-
-    // 其余图元放置在相机前方的规则网格上。
-    // 规则、确定的场景便于复现不同规模下的结果。
-    const int sphere_count = target_primitive_count - 1;
+    // 用 target_primitive_count 个三角形铺成平面网格。
+    // 每个小方格由两个共边三角形组成。
+    const int quad_count = (target_primitive_count + 1) / 2;
 
     int columns = 1;
-    while (columns * columns < sphere_count) {
+    while (columns * columns < quad_count) {
         ++columns;
     }
 
-    const int rows = (sphere_count + columns - 1) / columns;
+    const int rows = (quad_count + columns - 1) / columns;
+    const float cell_width = 7.0f / columns;
+    const float cell_height = 4.0f / rows;
+    const float z = -8.0f;
 
-    const float spacing_x = 7.0f / columns;
-    const float spacing_y = 4.0f / rows;
-    const float radius = 0.30f *
-        (spacing_x < spacing_y ? spacing_x : spacing_y);
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < columns; ++col) {
+            if (static_cast<int>(host_objects.size()) >= target_primitive_count) {
+                break;
+            }
 
-    for (int i = 0; i < sphere_count; ++i) {
-        const int row = i / columns;
-        const int col = i % columns;
+            const float x0 = -3.5f + col * cell_width;
+            const float y0 = -2.0f + row * cell_height;
+            const float x1 = x0 + cell_width;
+            const float y1 = y0 + cell_height;
 
-        const float x = -3.5f + (col + 0.5f) * spacing_x;
-        const float y = -2.0f + (row + 0.5f) * spacing_y;
+            const point3 p00(x0, y0, z);
+            const point3 p10(x1, y0, z);
+            const point3 p11(x1, y1, z);
+            const point3 p01(x0, y1, z);
 
-        host_objects.push_back(
-            make_sphere(
-                point3(x, y, -8.0f),
-                radius,
-                0
-            )
-        );
+            // 第一个三角形覆盖方格的一半。
+            host_objects.push_back(make_triangle(p00, p10, p11, 0));
+
+            // 第二个三角形与第一个共用对角边。
+            if (static_cast<int>(host_objects.size()) < target_primitive_count) {
+                host_objects.push_back(make_triangle(p00, p11, p01, 0));
+            }
+        }
     }
-
 
     const int object_count = static_cast<int>(host_objects.size());
 
@@ -255,6 +260,10 @@ int main() {
     int* device_mismatch_count = nullptr;
     cudaMalloc(&device_mismatch_count, sizeof(int));
     cudaMemset(device_mismatch_count, 0, sizeof(int));
+
+    int* device_stack_overflow_count = nullptr;
+    cudaMalloc(&device_stack_overflow_count, sizeof(int));
+    cudaMemset(device_stack_overflow_count, 0, sizeof(int));
 
     constexpr int block_size = 16;
     const dim3 block(block_size, block_size);
@@ -347,7 +356,8 @@ int main() {
     render_triangle<<<grid, block>>>(
         device_output, width, height,device_objects,device_nodes,object_count,device_mismatch_count,
         device_bvh_primitive_tests,
-        device_brute_primitive_tests
+        device_brute_primitive_tests,
+        device_stack_overflow_count
     );
     cudaDeviceSynchronize();
 
@@ -363,6 +373,15 @@ int main() {
         "BVH / brute-force mismatches: %d\n",
         host_mismatch_count
     );
+
+    int host_stack_overflow_count = 0;
+    cudaMemcpy(
+        &host_stack_overflow_count,
+        device_stack_overflow_count,
+        sizeof(int),
+        cudaMemcpyDeviceToHost
+    );
+    std::printf("BVH stack overflows: %d\n", host_stack_overflow_count);
 
     unsigned long long host_bvh_primitive_tests = 0;
     unsigned long long host_brute_primitive_tests = 0;
@@ -432,6 +451,7 @@ int main() {
     cudaFree(device_mismatch_count);
     cudaFree(device_bvh_primitive_tests);
     cudaFree(device_brute_primitive_tests);
+    cudaFree(device_stack_overflow_count);
 
     std::printf("已生成 triangle_hit.ppm\n");
     return 0;

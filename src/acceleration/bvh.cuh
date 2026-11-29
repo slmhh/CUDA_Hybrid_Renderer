@@ -20,7 +20,15 @@ struct bvh_node{
     : bbox(),left(-1),right(-1),shape_start(0),shape_count(0){}
 };
 
-__host__ __device__ inline bool hit_bvh(const bvh_node* __restrict__ nodes,const shape* __restrict__ shapes,const ray& r,interval ray_t,hit_record& rec,int& primitive_tests){
+__host__ __device__ inline bool hit_bvh(
+    const bvh_node* __restrict__ nodes,
+    int shape_count
+    ,const shape* __restrict__ shapes,
+    const ray& r,interval ray_t,
+    hit_record& rec,
+    int& primitive_tests,
+    int& stack_overflows
+){
     int stack[STACK_DEPTH];
     int top = 0;
     stack[top++] = 0; // 根节点
@@ -48,6 +56,31 @@ __host__ __device__ inline bool hit_bvh(const bvh_node* __restrict__ nodes,const
             }
         }
         else{
+            if (top + 2 > STACK_DEPTH) {
+                ++stack_overflows;
+
+                bool fallback_hit = false;
+                float fallback_closest = ray_t.max;
+
+                for (int i = 0; i < shape_count; ++i) {
+                    hit_record temp;
+                    ++primitive_tests;
+
+                    if (hit(
+                            shapes[i],
+                            r,
+                            interval(ray_t.min, fallback_closest),
+                            temp
+                        )) {
+                        fallback_hit = true;
+                        fallback_closest = temp.t;
+                        rec = temp;
+                    }
+                }
+
+                return fallback_hit;
+            }
+
             stack[top++] = node.left;
             stack[top++] = node.right;
         }
