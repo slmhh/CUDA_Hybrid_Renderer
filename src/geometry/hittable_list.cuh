@@ -3,13 +3,14 @@
 
 #include "hitrecord.cuh"
 #include "shape.cuh"
-#include "material.cuh"
 #include "aabb.cuh"
-#include "bvh.cuh"
+#include "../acceleration/bvh.cuh"
+#include "../materials/material.cuh"
 
 struct hittable_list{
     shape* objects;
     material* materials;
+    const point3* vertices;
     int count;
     int material_count;
     
@@ -17,7 +18,7 @@ struct hittable_list{
     int bvh_count;
 
     __host__ __device__ hittable_list()
-        : objects(nullptr), materials(nullptr), count(0), material_count(0),bvh_nodes(nullptr),bvh_count(0) {}
+        : objects(nullptr),materials(nullptr),vertices(nullptr),count(0),material_count(0),bvh_nodes(nullptr),bvh_count(0) {}
 };
 
 __host__ __device__ inline bool hit(const hittable_list& world,
@@ -25,7 +26,20 @@ __host__ __device__ inline bool hit(const hittable_list& world,
                                     interval ray_t,
                                     hit_record& rec) {
     if(world.bvh_nodes != nullptr){
-        return hit_bvh(world.bvh_nodes,world.objects,r,ray_t,rec);
+        // 当前接口要求统计引用；hittable_list 暂不向外暴露这两个计数。
+        int primitive_tests = 0;
+        int stack_overflows = 0;
+        return hit_bvh(
+            world.bvh_nodes,
+            world.count,
+            world.objects,
+            world.vertices,
+            r,
+            ray_t,
+            rec,
+            primitive_tests,
+            stack_overflows
+        );
     }
     
     hit_record temp_rec;
@@ -33,7 +47,7 @@ __host__ __device__ inline bool hit(const hittable_list& world,
     float closest_so_far = ray_t.max;
 
     for (int i = 0; i < world.count; i++) {
-        if (hit(world.objects[i], r, interval(ray_t.min, closest_so_far), temp_rec)) {
+        if (hit(world.objects[i],world.vertices,r, interval(ray_t.min, closest_so_far), temp_rec)) {
             hit_anything = true;
             closest_so_far = temp_rec.t;
             rec = temp_rec;

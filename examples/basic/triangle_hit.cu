@@ -1,6 +1,8 @@
 #include "../../src/geometry/shape.cuh"
+#include "../../src/geometry/mesh.cuh"
 #include "../../src/acceleration/bvh.cuh"
 
+#include <iostream>
 #include <cstdio>
 #include <vector>
 
@@ -10,6 +12,7 @@ __global__ void render_triangle(
     int width,
     int height,
     const shape* objects,
+    const point3* vertices,
     const bvh_node* nodes,
     int object_count,
     int* mismatch_count,
@@ -40,6 +43,7 @@ __global__ void render_triangle(
         nodes,
         object_count,
         objects,
+        vertices,
         r,
         interval(0.01f, infinity),
         bvh_rec,
@@ -57,6 +61,7 @@ __global__ void render_triangle(
         ++pixel_brute_tests;
         if (::hit(
                 objects[i],
+                vertices,
                 r,
                 interval(0.01f, closest_so_far),
                 temp_rec
@@ -100,6 +105,7 @@ __global__ void benchmark_render(
     int width,
     int height,
     const shape* objects,
+    const point3* vertices,
     const bvh_node* nodes,
     int object_count,
     bool use_bvh
@@ -125,6 +131,7 @@ __global__ void benchmark_render(
             nodes,
             object_count,
             objects,
+            vertices,
             r,
             interval(0.01f, infinity),
             rec,
@@ -139,6 +146,7 @@ __global__ void benchmark_render(
 
             if (::hit(
                     objects[i],
+                    vertices,
                     r,
                     interval(0.01f, closest_so_far),
                     temp_rec
@@ -156,22 +164,22 @@ __global__ void benchmark_render(
 }
 
 int main() {
-    constexpr int width = 1024;
-    constexpr int height = 1024;
+    // 日常开发配置；正式基准时再提高分辨率和图元数量。
+    constexpr int width = 256;
+    constexpr int height = 256;
     const size_t pixel_count = static_cast<size_t>(width) * height;
     const size_t image_bytes = pixel_count * sizeof(float3);
 
     std::cout << "width = " << width << "\n";
     std::cout << "height = " << height << "\n";
     // 三角形网格的总图元数。可设为 1000 或 5000。
-    constexpr int target_primitive_count = 5000;
+    constexpr int target_primitive_count = 500;
     std::cout << "target_primitive_count = " << target_primitive_count << "\n";
 
-    std::vector<shape> host_objects;
-    host_objects.reserve(target_primitive_count);
+    mesh mesh_data;
 
     // 用 target_primitive_count 个三角形铺成平面网格。
-    // 每个小方格由两个共边三角形组成。
+    // 每个小方格最多由两个共边三角形组成。
     const int quad_count = (target_primitive_count + 1) / 2;
 
     int columns = 1;
@@ -184,30 +192,66 @@ int main() {
     const float cell_height = 4.0f / rows;
     const float z = -8.0f;
 
+    // 每个网格顶点只存一次；相邻方格通过索引共享边界顶点。
+    mesh_data.vertices.reserve(static_cast<std::size_t>(rows + 1) * (columns + 1));
+    for (int row = 0; row <= rows; ++row) {
+        for (int col = 0; col <= columns; ++col) {
+            const float x = -3.5f + col * cell_width;
+            const float y = -2.0f + row * cell_height;
+            mesh_data.vertices.push_back(point3(x, y, z));
+        }
+    }
+
+    // 网格坐标转成 vertices 数组下标。
+    auto vertex_index = [columns](int row, int col) {
+        return row * (columns + 1) + col;
+    };
+
+    mesh_data.indices.reserve(static_cast<std::size_t>(target_primitive_count) * 3);
     for (int row = 0; row < rows; ++row) {
         for (int col = 0; col < columns; ++col) {
-            if (static_cast<int>(host_objects.size()) >= target_primitive_count) {
+            if (static_cast<int>(mesh_data.indices.size() / 3) >= target_primitive_count) {
                 break;
             }
 
-            const float x0 = -3.5f + col * cell_width;
-            const float y0 = -2.0f + row * cell_height;
-            const float x1 = x0 + cell_width;
-            const float y1 = y0 + cell_height;
+            const int i00 = vertex_index(row, col);
+            const int i10 = vertex_index(row, col + 1);
+            const int i11 = vertex_index(row + 1, col + 1);
+            const int i01 = vertex_index(row + 1, col);
 
-            const point3 p00(x0, y0, z);
-            const point3 p10(x1, y0, z);
-            const point3 p11(x1, y1, z);
-            const point3 p01(x0, y1, z);
+            // 第一个三角形：左下、右下、右上。
+            mesh_data.indices.push_back(i00);
+            mesh_data.indices.push_back(i10);
+            mesh_data.indices.push_back(i11);
 
-            // 第一个三角形覆盖方格的一半。
-            host_objects.push_back(make_triangle(p00, p10, p11, 0));
-
-            // 第二个三角形与第一个共用对角边。
-            if (static_cast<int>(host_objects.size()) < target_primitive_count) {
-                host_objects.push_back(make_triangle(p00, p11, p01, 0));
+            // 第二个三角形：左下、右上、左上。
+            if (static_cast<int>(mesh_data.indices.size() / 3) < target_primitive_count) {
+                mesh_data.indices.push_back(i00);
+                mesh_data.indices.push_back(i11);
+                mesh_data.indices.push_back(i01);
             }
         }
+    }
+
+    // 完整验证一次索引数据，避免 get_triangle 对每个面重复扫描。
+    if (!mesh_data.valid()) {
+        std::fprintf(stderr, "Mesh 顶点索引无效\n");
+        return 1;
+    }
+
+    // shape 中的三角形只保存顶点索引，不复制顶点位置。
+    std::vector<shape> host_objects;
+    host_objects.reserve(mesh_data.triangle_count());
+    for (std::size_t i = 0; i < mesh_data.triangle_count(); ++i) {
+        const std::size_t offset = i * 3;
+        host_objects.push_back(
+            make_triangle(
+                mesh_data.indices[offset],
+                mesh_data.indices[offset + 1],
+                mesh_data.indices[offset + 2],
+                0
+            )
+        );
     }
 
     const int object_count = static_cast<int>(host_objects.size());
@@ -215,7 +259,7 @@ int main() {
     std::vector<aabb> host_bboxes;
     host_bboxes.reserve(host_objects.size());
     for (const shape& object : host_objects) {
-        host_bboxes.push_back(shape_bbox(object));
+        host_bboxes.push_back(shape_bbox(object, mesh_data.vertices.data()));
     }
 
     std::vector<bvh_node> host_nodes;
@@ -223,6 +267,7 @@ int main() {
         host_nodes,
         host_objects,
         host_bboxes,
+        mesh_data.vertices.data(),
         0,
         object_count
     );
@@ -230,12 +275,24 @@ int main() {
     float3* device_output = nullptr;
     cudaMalloc(&device_output, image_bytes);
     shape* device_objects = nullptr;
+    point3* device_vertices = nullptr;
     bvh_node* device_nodes = nullptr;
     cudaMalloc(&device_objects,host_objects.size() * sizeof(shape));
     cudaMemcpy(
         device_objects,
         host_objects.data(),
         host_objects.size() * sizeof(shape),
+        cudaMemcpyHostToDevice
+    );
+
+    cudaMalloc(
+        &device_vertices,
+        mesh_data.vertices.size() * sizeof(point3)
+    );
+    cudaMemcpy(
+        device_vertices,
+        mesh_data.vertices.data(),
+        mesh_data.vertices.size() * sizeof(point3),
         cudaMemcpyHostToDevice
     );
 
@@ -272,9 +329,9 @@ int main() {
         (height + block_size - 1) / block_size
     );
 
-    constexpr int warmup_iterations = 5;
-    constexpr int timed_iterations = 1000;
-    constexpr int benchmark_rounds = 7;
+    constexpr int warmup_iterations = 1;
+    constexpr int timed_iterations = 2;
+    constexpr int benchmark_rounds = 3;
 
     cudaEvent_t start_event;
     cudaEvent_t stop_event;
@@ -285,13 +342,13 @@ int main() {
     for (int i = 0; i < warmup_iterations; ++i) {
         benchmark_render<<<grid, block>>>(
             device_output, width, height,
-            device_objects, device_nodes, object_count, true
+            device_objects, device_vertices, device_nodes, object_count, true
         );
     }
     for (int i = 0; i < warmup_iterations; ++i) {
         benchmark_render<<<grid, block>>>(
             device_output, width, height,
-            device_objects, device_nodes, object_count, false
+            device_objects, device_vertices, device_nodes, object_count, false
         );
     }
     cudaDeviceSynchronize();
@@ -306,7 +363,7 @@ int main() {
         for (int i = 0; i < timed_iterations; ++i) {
             benchmark_render<<<grid, block>>>(
                 device_output, width, height,
-                device_objects, device_nodes, object_count, true
+                device_objects, device_vertices, device_nodes, object_count, true
             );
         }
         cudaEventRecord(stop_event);
@@ -321,7 +378,7 @@ int main() {
         for (int i = 0; i < timed_iterations; ++i) {
             benchmark_render<<<grid, block>>>(
                 device_output, width, height,
-                device_objects, device_nodes, object_count, false
+                device_objects, device_vertices, device_nodes, object_count, false
             );
         }
         cudaEventRecord(stop_event);
@@ -354,7 +411,7 @@ int main() {
     cudaEventDestroy(stop_event);
 
     render_triangle<<<grid, block>>>(
-        device_output, width, height,device_objects,device_nodes,object_count,device_mismatch_count,
+        device_output, width, height,device_objects,device_vertices,device_nodes,object_count,device_mismatch_count,
         device_bvh_primitive_tests,
         device_brute_primitive_tests,
         device_stack_overflow_count
@@ -447,6 +504,7 @@ int main() {
     std::fclose(file);
     cudaFree(device_output);
     cudaFree(device_objects);
+    cudaFree(device_vertices);
     cudaFree(device_nodes);
     cudaFree(device_mismatch_count);
     cudaFree(device_bvh_primitive_tests);

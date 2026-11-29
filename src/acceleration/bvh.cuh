@@ -22,9 +22,11 @@ struct bvh_node{
 
 __host__ __device__ inline bool hit_bvh(
     const bvh_node* __restrict__ nodes,
-    int shape_count
-    ,const shape* __restrict__ shapes,
-    const ray& r,interval ray_t,
+    int shape_count,
+    const shape* __restrict__ shapes,
+    const point3* vertices,
+    const ray& r,
+    interval ray_t,
     hit_record& rec,
     int& primitive_tests,
     int& stack_overflows
@@ -48,7 +50,7 @@ __host__ __device__ inline bool hit_bvh(
             for(int i = 0;i < node.shape_count;i++){
                 hit_record temp;
                 ++primitive_tests;
-                if(hit(shapes[node.shape_start + i],r,interval(ray_t.min,closest),temp)){
+                if(hit(shapes[node.shape_start + i],vertices,r,interval(ray_t.min,closest),temp)){
                     hit_anything = true;
                     closest = temp.t;
                     rec = temp;
@@ -68,6 +70,7 @@ __host__ __device__ inline bool hit_bvh(
 
                     if (hit(
                             shapes[i],
+                            vertices,
                             r,
                             interval(ray_t.min, fallback_closest),
                             temp
@@ -93,6 +96,7 @@ __host__ __device__ inline bool hit_bvh(
 int build_bvh(std::vector<bvh_node>& nodes,
               std::vector<shape>&    shapes,
               std::vector<aabb>&     bboxes,
+              const point3* vertices,
               int start,int end){
     
     if(start >= end){
@@ -126,8 +130,8 @@ int build_bvh(std::vector<bvh_node>& nodes,
             std::swap(shapes[start], shapes[start + 1]);
             std::swap(bboxes[start], bboxes[start + 1]);
         }
-        int left_idx = build_bvh(nodes,shapes,bboxes,start,start + 1);
-        int right_idx = build_bvh(nodes,shapes,bboxes,start + 1,end);
+        int left_idx = build_bvh(nodes,shapes,bboxes,vertices,start,start + 1);
+        int right_idx = build_bvh(nodes,shapes,bboxes,vertices,start + 1,end);
         nodes[node_idx].left        = left_idx;
         nodes[node_idx].right       = right_idx;
         nodes[node_idx].shape_start = -1;
@@ -219,15 +223,15 @@ int build_bvh(std::vector<bvh_node>& nodes,
     if(best_axis < 0){
         best_axis = bbox.longest_axis();
         std::sort(shapes.begin() + start,shapes.begin() + end,
-                [best_axis](const shape& a,const shape& b){
-                    return shape_bbox(a).axis(best_axis).min < shape_bbox(b).axis(best_axis).min;
+                [best_axis,vertices](const shape& a,const shape& b){
+                    return shape_bbox(a,vertices).axis(best_axis).min < shape_bbox(b,vertices).axis(best_axis).min;
                 });
         int mid = start + count / 2;
         for(int i = start;i < end;i++){
-            bboxes[i] = shape_bbox(shapes[i]);
+            bboxes[i] = shape_bbox(shapes[i],vertices);
         }
-        int left_idx = build_bvh(nodes,shapes,bboxes,start,mid);
-        int right_idx = build_bvh(nodes,shapes,bboxes,mid,end);
+        int left_idx = build_bvh(nodes,shapes,bboxes,vertices,start,mid);
+        int right_idx = build_bvh(nodes,shapes,bboxes,vertices,mid,end);
         nodes[node_idx].left = left_idx;
         nodes[node_idx].right = right_idx;
         nodes[node_idx].shape_start = -1;
@@ -240,7 +244,7 @@ int build_bvh(std::vector<bvh_node>& nodes,
     float extent = bbox.axis(best_axis).max - axis_min;
     float inv_extent = 1.0f / extent;
     auto bin_of = [&](const shape& s) -> int {
-        aabb b = shape_bbox(s);
+        aabb b = shape_bbox(s,vertices);
         float c = (b.axis(best_axis).min  + b.axis(best_axis).max) * 0.5f;
         int bin = (int)((c - axis_min) * inv_extent * NUM_BINS);
         if(bin < 0){
@@ -260,15 +264,15 @@ int build_bvh(std::vector<bvh_node>& nodes,
     if(mid == start || mid == end){
         mid = start + count / 2;
         std::sort(shapes.begin() + start,shapes.begin() + end,
-                [best_axis](const shape& a,const shape& b){
-                    return shape_bbox(a).axis(best_axis).min < shape_bbox(b).axis(best_axis).min;
+                [best_axis,vertices](const shape& a,const shape& b){
+                    return shape_bbox(a,vertices).axis(best_axis).min < shape_bbox(b,vertices).axis(best_axis).min;
                 });
     }
     for(int i = start;i < end;i++){
-        bboxes[i] = shape_bbox(shapes[i]);
+        bboxes[i] = shape_bbox(shapes[i],vertices);
     }
-    int left_idx = build_bvh(nodes,shapes,bboxes,start,mid);
-    int right_idx = build_bvh(nodes,shapes,bboxes,mid,end);
+    int left_idx = build_bvh(nodes,shapes,bboxes,vertices,start,mid);
+    int right_idx = build_bvh(nodes,shapes,bboxes,vertices,mid,end);
     nodes[node_idx].left = left_idx;
     nodes[node_idx].right = right_idx;
     nodes[node_idx].shape_start = -1;

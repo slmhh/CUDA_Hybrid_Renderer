@@ -1,7 +1,7 @@
 #ifndef MATERIAL_CUH
 #define MATERIAL_CUH
 
-#include"useful.cuh"
+#include"../gpu/cuda/useful.cuh"
 
 enum MaterialType{
     LAMBERTIAN = 0,

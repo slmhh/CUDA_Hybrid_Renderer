@@ -5,17 +5,21 @@
 #include "aabb.cuh"
 
 struct triangle{
-    point3 v0;
-    point3 v1;
-    point3 v2;
+    int i0;
+    int i1;
+    int i2;
     int material_index;
 };
 
 // 使用 Möller–Trumbore 算法判断射线是否命中三角形
-__host__ __device__ inline bool hit_triangle(const triangle& tri,const ray& r,interval ray_t,hit_record& rec){
-    const vec3 E1 = tri.v1 - tri.v0;
-    const vec3 E2 = tri.v2 - tri.v0;
-    const vec3 S  = r.origin - tri.v0;
+__host__ __device__ inline bool hit_triangle(const triangle& tri,const point3* vertices,const ray& r,interval ray_t,hit_record& rec){
+    const point3& v0 = vertices[tri.i0];
+    const point3& v1 = vertices[tri.i1];
+    const point3& v2 = vertices[tri.i2];
+
+    const vec3 E1 = v1 - v0;
+    const vec3 E2 = v2 - v0;
+    const vec3 S  = r.origin - v0;
 
     const vec3 H = cross(r.direction,E2);
     const float a = dot(H,E1);
@@ -53,14 +57,18 @@ __host__ __device__ inline bool hit_triangle(const triangle& tri,const ray& r,in
 }
 
 // 计算三角形的层次包围盒
-__host__ __device__ inline aabb triangle_bbox(const triangle& tri){
-    const float min_x = fminf(tri.v0.x,fminf(tri.v1.x,tri.v2.x));
-    const float min_y = fminf(tri.v0.y,fminf(tri.v1.y,tri.v2.y));
-    const float min_z = fminf(tri.v0.z,fminf(tri.v1.z,tri.v2.z));
+__host__ __device__ inline aabb triangle_bbox(const triangle& tri,const point3* vertices){
+    const point3& v0 = vertices[tri.i0];
+    const point3& v1 = vertices[tri.i1];
+    const point3& v2 = vertices[tri.i2];
 
-    const float max_x = fmaxf(tri.v0.x,fmaxf(tri.v1.x,tri.v2.x));
-    const float max_y = fmaxf(tri.v0.y,fmaxf(tri.v1.y,tri.v2.y));
-    const float max_z = fmaxf(tri.v0.z,fmaxf(tri.v1.z,tri.v2.z));
+    const float min_x = fminf(v0.x,fminf(v1.x,v2.x));
+    const float min_y = fminf(v0.y,fminf(v1.y,v2.y));
+    const float min_z = fminf(v0.z,fminf(v1.z,v2.z));
+
+    const float max_x = fmaxf(v0.x,fmaxf(v1.x,v2.x));
+    const float max_y = fmaxf(v0.y,fmaxf(v1.y,v2.y));
+    const float max_z = fmaxf(v0.z,fmaxf(v1.z,v2.z));
 
     return aabb(point3(min_x,min_y,min_z),point3(max_x,max_y,max_z));
 }

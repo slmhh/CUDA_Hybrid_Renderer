@@ -1,8 +1,8 @@
 #ifndef CAMERA_CUH
 #define CAMERA_CUH
 
-#include"useful.cuh"
-#include"hittable_list.cuh"
+#include"../../gpu/cuda/useful.cuh"
+#include"../../geometry/hittable_list.cuh"
 #include<iostream>
 
 struct camera{

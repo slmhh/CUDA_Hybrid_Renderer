@@ -1,6 +1,7 @@
-#include"useful.cuh"
-#include"camera.cuh"
-#include"bvh.cuh"
+#include "../../src/gpu/cuda/useful.cuh"
+#include "../../src/rendering/path_tracer/camera.cuh"
+#include "../../src/geometry/hittable_list.cuh"
+#include "../../src/acceleration/bvh.cuh"
 #include<cstdio>
 #include<chrono>
 
@@ -78,12 +79,12 @@ int main(){
 
     std::vector<aabb> bboxes;
     for(const auto& s : h_shapes){
-        bboxes.push_back(shape_bbox(s));
+        bboxes.push_back(shape_bbox(s,nullptr));
     }
 
     std::vector<bvh_node> h_bvh;
     h_bvh.reserve(h_shapes.size() * 2);
-    build_bvh(h_bvh,h_shapes,bboxes,0,(int)h_shapes.size());
+    build_bvh(h_bvh,h_shapes,bboxes,nullptr,0,(int)h_shapes.size());
     // ===================== 传到设备 =====================
     shape* d_shapes;
     material* d_materials;

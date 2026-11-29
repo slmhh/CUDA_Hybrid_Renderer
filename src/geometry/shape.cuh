@@ -69,22 +69,22 @@ inline shape make_sphere(const point3& center,float radius,int mat_idx){
 }
 
 // 三角形构造函数
-inline shape make_triangle(const point3& v0,const point3&v1,const point3& v2,int mat_idx){
+inline shape make_triangle(int i0,int i1,int i2,int mat_idx){
     shape sh;
     sh.type = TRIANGLE;
     sh.material_index = mat_idx;
-    sh.tri = {v0,v1,v2,mat_idx};
+    sh.tri = {i0,i1,i2,mat_idx};
     return sh;
 }
 
 // 统一入口
-__host__ __device__ inline bool hit(const shape& sh,const ray& r,interval ray_t,hit_record& rec){
+__host__ __device__ inline bool hit(const shape& sh,const point3* vertices,const ray& r,interval ray_t,hit_record& rec){
     bool result = false;
     switch(sh.type){
         case SPHERE:
             result = hit_sphere(sh.s,r,ray_t,rec);break;
         case TRIANGLE:
-            result = hit_triangle(sh.tri,r,ray_t,rec);break;
+            result = hit_triangle(sh.tri,vertices,r,ray_t,rec);break;
         default: break;
     }
     if(result){
@@ -94,7 +94,7 @@ __host__ __device__ inline bool hit(const shape& sh,const ray& r,interval ray_t,
 }
 
 // 按图元类型返回包围盒
-__host__ __device__ inline aabb shape_bbox(const shape& sh){
+__host__ __device__ inline aabb shape_bbox(const shape& sh,const point3* vertices){
     switch(sh.type){
         case SPHERE:{
             const point3 radius_vec(sh.s.radius,sh.s.radius,sh.s.radius);
@@ -102,7 +102,7 @@ __host__ __device__ inline aabb shape_bbox(const shape& sh){
         
         }
         case TRIANGLE:{
-            return triangle_bbox(sh.tri);
+            return triangle_bbox(sh.tri,vertices);
         }
         default:
             return aabb();
