@@ -42,9 +42,9 @@ __global__ void render_mesh(
 
     // 对样本取平均，再进行 gamma 2.0 校正，映射到 [0,1] 显示范围。
     const float scale = 1.0f / cam.samples_per_pixel;
-    const float red = sqrtf(fmaxf(0.0f, pixel_color.x * scale));
-    const float green = sqrtf(fmaxf(0.0f, pixel_color.y * scale));
-    const float blue = sqrtf(fmaxf(0.0f, pixel_color.z * scale));
+    const float red = linear_to_srgb(pixel_color.x * scale);
+    const float green = linear_to_srgb(pixel_color.y * scale);
+    const float blue = linear_to_srgb(pixel_color.z * scale);
 
     output[pixel_index] = make_float3(
         fminf(red, 0.999f),

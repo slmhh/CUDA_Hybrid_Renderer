@@ -97,6 +97,25 @@ __device__ inline float reflectance(float cosine, float ref_idx) {
     return r0 + (1.0f - r0) * powf(1.0f - cosine, 5.0f);
 }
 
+// 将 sRGB 编码值转换为线性光照值。
+__device__ inline float srgb_to_liner(float c){
+    if(c <= 0.4045f){
+        return c / 12.92f;
+    }
+    return powf((c + 0.055f) / 1.055f,2.4f);
+}
+
+// 把线性光照值编码为显示器使用的 sRGB 值。
+__device__ inline float linear_to_srgb(float c){
+    c = fmaxf(c,0.0f);
+
+    if(c <= 0.0031308f){
+        return 12.92f * c;
+    }
+
+    return 1.055 * powf(c,1.0f / 2.4f) - 0.055f;
+}
+
 // 双线性过滤,对指定的 RGBA 通道读取周围四个像素，再按横向、纵向距离加权
 __device__ inline float sample_image_channel(
     const unsigned char* pixels,
@@ -111,15 +130,22 @@ __device__ inline float sample_image_channel(
     const int i11 = (y1 * width + x1) * 4 + channel;
     const int i01 = (y1 * width + x0) * 4 + channel;
 
-    const float c00 = pixels[i00];
-    const float c10 = pixels[i10];
-    const float c11 = pixels[i11];
-    const float c01 = pixels[i01];
+    float c00 = pixels[i00] / 255.0f;
+    float c10 = pixels[i10] / 255.0f;
+    float c11 = pixels[i11] / 255.0f;
+    float c01 = pixels[i01] / 255.0f;
+
+    if(channel < 3){
+        c00 = srgb_to_liner(c00);
+        c10 = srgb_to_liner(c10);
+        c11 = srgb_to_liner(c11);
+        c01 = srgb_to_liner(c01);
+    }
 
     const float top = c00 + tx * (c10 - c00);
     const float bottom = c01 + tx * (c11 - c01);
 
-    return (top + ty * (bottom - top)) / 255.0f;
+    return top + ty * (bottom - top);
 }
 
 // 统一入口
