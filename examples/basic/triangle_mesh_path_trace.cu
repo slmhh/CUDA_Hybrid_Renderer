@@ -4,6 +4,9 @@
 #include "../../src/geometry/hittable_list.cuh"
 #include "../../src/acceleration/bvh.cuh"
 
+#define STB_IMAGE_IMPLEMENTATION
+#include "../../third_party/stb_image.h"
+
 #include <chrono>
 #include <cstdio>
 #include <vector>
@@ -51,6 +54,67 @@ __global__ void render_mesh(
 }
 
 int main() {
+    // 加载图片
+    int texture_width = 0;
+    int texture_height = 0;
+    int source_channels = 0;
+
+    unsigned char* test_pixels = stbi_load(
+        "../../assets/textures/nailoong.png",
+        &texture_width,
+        &texture_height,
+        &source_channels,
+        4 //请求解码为RGBA 四通道
+    );
+
+    if(test_pixels == nullptr){
+        std::fprintf(
+            stderr,
+            "加载图片失败: %s \n",
+            stbi_failure_reason()
+        );
+        return 1;
+    }
+
+    std::printf(
+        "成功加载图片: %d x %d, 通道数: %d \n",
+        texture_width,
+        texture_height,
+        source_channels
+    );
+
+    const std::size_t texture_bytes =
+    static_cast<std::size_t>(texture_width) * texture_height * 4;
+
+    unsigned char* device_texture_pixels = nullptr;
+
+    cudaError_t texture_error =
+        cudaMalloc(&device_texture_pixels, texture_bytes);
+
+    if (texture_error != cudaSuccess) {
+        std::fprintf(stderr, "Texture cudaMalloc failed: %s\n",
+                    cudaGetErrorString(texture_error));
+        stbi_image_free(test_pixels);
+        return 1;
+    }
+
+    texture_error = cudaMemcpy(
+        device_texture_pixels,
+        test_pixels,
+        texture_bytes,
+        cudaMemcpyHostToDevice
+    );
+
+    if (texture_error != cudaSuccess) {
+        std::fprintf(stderr, "Texture cudaMemcpy failed: %s\n",
+                    cudaGetErrorString(texture_error));
+        cudaFree(device_texture_pixels);
+        stbi_image_free(test_pixels);
+        return 1;
+    }
+
+    stbi_image_free(test_pixels);
+
     const auto start_time = std::chrono::steady_clock::now();
 
     // 立方体 Mesh 使用 8 个共享顶点；每个面由两个三角形组成。
@@ -151,13 +215,20 @@ int main() {
     // 不同物体使用不同材质；三角形面按立方体/地面分配材质。
     std::vector<material> host_materials;
     host_materials.push_back(make_lambertian(color(0.75f, 0.32f, 0.16f))); // 立方体
+    // host_materials.push_back(
+    //     make_uv_checker_lambertian(
+    //         color(0.88f, 0.88f, 0.88f),
+    //         color(0.12f, 0.12f, 0.12f),
+    //         8.0f
+    //     )
+    // ); // 地面棋盘格
     host_materials.push_back(
-    make_uv_checker_lambertian(
-        color(0.88f, 0.88f, 0.88f),
-        color(0.12f, 0.12f, 0.12f),
-        8.0f
-    )
-); // 地面棋盘格
+        make_image_lambertian(
+            device_texture_pixels,
+            texture_width,
+            texture_height
+        )
+    ); // 地面图片纹理
     host_materials.push_back(make_metal(color(0.72f, 0.82f, 0.95f), 0.04f)); // 金属球
     host_materials.push_back(make_dielectric(1.5f)); // 玻璃球
     host_materials.push_back(make_lambertian(color(0.22f, 0.65f, 0.30f))); // 绿色球
@@ -321,6 +392,7 @@ int main() {
     cudaFree(device_vertices);
     cudaFree(device_bvh);
     cudaFree(device_materials);
+    cudaFree(device_texture_pixels);
 
     const auto end_time = std::chrono::steady_clock::now();
     const double total_seconds =
