@@ -7,8 +7,12 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "../../third_party/stb_image.h"
 
+#define TINYOBJLOADER_IMPLEMENTATION
+#include "../../third_party/tiny_obj_loader.h"
+
 #include <chrono>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 // 每个 CUDA 线程渲染一个像素；相机对像素进行多次随机采样并累计路径颜色。
@@ -115,104 +119,290 @@ int main() {
 
     stbi_image_free(test_pixels);
 
+    // 先独立验证 OBJ 解析；当前渲染场景仍使用下面的硬编码 Mesh。
+    tinyobj::attrib_t obj_attrib;
+    std::vector<tinyobj::shape_t> obj_shapes;
+    std::vector<tinyobj::material_t> obj_materials;
+    std::string obj_warning;
+    std::string obj_error;
+
+    const std::string obj_path = "../../assets/models/test_cube.obj";
+    const bool obj_loaded = tinyobj::LoadObj(
+        &obj_attrib,
+        &obj_shapes,
+        &obj_materials,
+        &obj_warning,
+        &obj_error,
+        obj_path.c_str(),
+        "../../assets/models/",
+        true // 将 OBJ 中的多边形面三角化
+    );
+
+    if (!obj_warning.empty()) {
+        std::fprintf(stderr, "OBJ warning: %s\n", obj_warning.c_str());
+    }
+
+    if (!obj_loaded) {
+        std::fprintf(stderr, "OBJ load failed: %s\n", obj_error.c_str());
+        cudaFree(device_texture_pixels);
+        return 1;
+    }
+
+    std::size_t obj_triangle_count = 0;
+    for (const tinyobj::shape_t& obj_shape : obj_shapes) {
+        obj_triangle_count += obj_shape.mesh.indices.size() / 3;
+    }
+
+    std::printf(
+        "OBJ loaded: %zu positions, %zu UVs, %zu normals, %zu triangles, %zu materials\n",
+        obj_attrib.vertices.size() / 3,
+        obj_attrib.texcoords.size() / 2,
+        obj_attrib.normals.size() / 3,
+        obj_triangle_count,
+        obj_materials.size()
+    );
+
+    // 将 tinyobjloader 的分离索引转换为项目使用的 vertex + indices Mesh。
+    mesh imported_mesh;
+    // 与 imported_mesh 中每个三角形一一对应，保存其 OBJ/MTL 材质编号。
+    std::vector<int> imported_material_ids;
+
+    for (const tinyobj::shape_t& obj_shape : obj_shapes) {
+        const auto& obj_indices = obj_shape.mesh.indices;
+
+        if (obj_indices.size() % 3 != 0) {
+            std::fprintf(stderr, "OBJ indices are not triangulated.\n");
+            cudaFree(device_texture_pixels);
+            return 1;
+        }
+
+        // LoadObj 已要求三角化，因此每 3 个索引对应一个三角形。
+        for (std::size_t i = 0; i < obj_indices.size(); i += 3) {
+            const std::size_t face_index = i / 3;
+            const int material_id =
+                (face_index < obj_shape.mesh.material_ids.size())
+                    ? obj_shape.mesh.material_ids[face_index]
+                    : -1;
+            imported_material_ids.push_back(material_id);
+
+            vertex triangle_vertices[3];
+
+            // 逐个读取三角形的三个角点。
+            for (int corner = 0; corner < 3; ++corner) {
+                const tinyobj::index_t& obj_index = obj_indices[i + corner];
+
+                if (obj_index.vertex_index < 0) {
+                    std::fprintf(stderr, "OBJ has an invalid position index.\n");
+                    cudaFree(device_texture_pixels);
+                    return 1;
+                }
+
+                const std::size_t p =
+                    static_cast<std::size_t>(obj_index.vertex_index) * 3;
+
+                if (p + 2 >= obj_attrib.vertices.size()) {
+                    std::fprintf(stderr, "OBJ position index is out of range.\n");
+                    cudaFree(device_texture_pixels);
+                    return 1;
+                }
+
+                triangle_vertices[corner].position = point3(
+                    obj_attrib.vertices[p + 0],
+                    obj_attrib.vertices[p + 1],
+                    obj_attrib.vertices[p + 2]
+                );
+
+                // OBJ 的 UV 使用独立索引；缺少 UV 时保留默认值 (0, 0)。
+                if (obj_index.texcoord_index >= 0) {
+                    const std::size_t t =
+                        static_cast<std::size_t>(obj_index.texcoord_index) * 2;
+
+                    if (t + 1 >= obj_attrib.texcoords.size()) {
+                        std::fprintf(stderr, "OBJ UV index is out of range.\n");
+                        cudaFree(device_texture_pixels);
+                        return 1;
+                    }
+
+                    triangle_vertices[corner].uv = make_float2(
+                        obj_attrib.texcoords[t + 0],
+                        obj_attrib.texcoords[t + 1]
+                    );
+                }
+
+                // OBJ 法线使用独立索引；缺失的法线之后用面法线补齐。
+                if (obj_index.normal_index >= 0) {
+                    const std::size_t n =
+                        static_cast<std::size_t>(obj_index.normal_index) * 3;
+
+                    if (n + 2 >= obj_attrib.normals.size()) {
+                        std::fprintf(stderr, "OBJ normal index is out of range.\n");
+                        cudaFree(device_texture_pixels);
+                        return 1;
+                    }
+
+                    triangle_vertices[corner].normal = unit_vector(vec3(
+                        obj_attrib.normals[n + 0],
+                        obj_attrib.normals[n + 1],
+                        obj_attrib.normals[n + 2]
+                    ));
+                }
+            }
+
+            // 缺少法线时，用三角形两条边的叉积生成几何法线。
+            const vec3 face_cross = cross(
+                triangle_vertices[1].position - triangle_vertices[0].position,
+                triangle_vertices[2].position - triangle_vertices[0].position
+            );
+            const vec3 face_normal = face_cross.near_zero()
+                ? vec3(0.0f, 0.0f, 0.0f)
+                : unit_vector(face_cross);
+
+            for (int corner = 0; corner < 3; ++corner) {
+                if (triangle_vertices[corner].normal.near_zero()) {
+                    triangle_vertices[corner].normal = face_normal;
+                }
+
+                // 每个面角先展开为独立顶点，避免 OBJ 的分离索引被错误合并。
+                const int new_index =
+                    static_cast<int>(imported_mesh.vertices.size());
+
+                imported_mesh.vertices.push_back(triangle_vertices[corner]);
+                imported_mesh.indices.push_back(new_index);
+            }
+        }
+    }
+
+    if (!imported_mesh.valid()) {
+        std::fprintf(stderr, "Converted OBJ mesh is invalid.\n");
+        cudaFree(device_texture_pixels);
+        return 1;
+    }
+
+    std::printf(
+        "Converted mesh: %zu vertices, %zu triangles\n",
+        imported_mesh.vertices.size(),
+        imported_mesh.triangle_count()
+    );
+
     const auto start_time = std::chrono::steady_clock::now();
 
-    // 立方体 Mesh 使用 8 个共享顶点；每个面由两个三角形组成。
-    mesh cube_mesh;
-    // 每个面独立使用 4 个顶点，避免法线跨立方体棱边平均。
-    // 六个面的顶点顺序均朝向面外。
-    cube_mesh.vertices = {
-        // z+ 面：0–3
-        point3(-1.0f, -1.0f,  1.0f),
-        point3( 1.0f, -1.0f,  1.0f),
-        point3( 1.0f,  1.0f,  1.0f),
-        point3(-1.0f,  1.0f,  1.0f),
+    // 场景主体使用导入的 OBJ 网格；地面继续作为两个三角形追加。
+    mesh scene_mesh = imported_mesh;
+    const std::size_t imported_triangle_count = scene_mesh.triangle_count();
 
-        // z- 面：4–7
-        point3(-1.0f, -1.0f, -1.0f),
-        point3( 1.0f,  1.0f, -1.0f),
-        point3( 1.0f, -1.0f, -1.0f),
-        point3(-1.0f,  1.0f, -1.0f),
-
-        // x+ 面：8–11
-        point3( 1.0f, -1.0f, -1.0f),
-        point3( 1.0f,  1.0f, -1.0f),
-        point3( 1.0f,  1.0f,  1.0f),
-        point3( 1.0f, -1.0f,  1.0f),
-
-        // x- 面：12–15
-        point3(-1.0f, -1.0f, -1.0f),
-        point3(-1.0f, -1.0f,  1.0f),
-        point3(-1.0f,  1.0f,  1.0f),
-        point3(-1.0f,  1.0f, -1.0f),
-
-        // y+ 面：16–19
-        point3(-1.0f,  1.0f, -1.0f),
-        point3(-1.0f,  1.0f,  1.0f),
-        point3( 1.0f,  1.0f,  1.0f),
-        point3( 1.0f,  1.0f, -1.0f),
-
-        // y- 面：20–23
-        point3(-1.0f, -1.0f, -1.0f),
-        point3( 1.0f, -1.0f, -1.0f),
-        point3( 1.0f, -1.0f,  1.0f),
-        point3(-1.0f, -1.0f,  1.0f)
-    };
-
-    // 每个面由两个三角形组成，索引只在该面的 4 个顶点内共享。
-    cube_mesh.indices = {
-        0,  1,  2,   0,  2,  3,  // z+
-        4,  5,  6,   4,  7,  5,  // z-
-        8,  9, 10,   8, 10, 11,  // x+
-        12, 13, 14,  12, 14, 15,  // x-
-        16, 17, 18,  16, 18, 19,  // y+
-        20, 21, 22,  20, 22, 23   // y-
-    };
-
-    // 添加一个由两个三角形组成的大地面，绕序使法线朝上（+Y）。
-    const int floor_vertex_start = static_cast<int>(cube_mesh.vertices.size());
-    cube_mesh.vertices.push_back(point3(-8.0f, -1.05f, -8.0f));
-    cube_mesh.vertices.push_back(point3( 8.0f, -1.05f, -8.0f));
-    cube_mesh.vertices.push_back(point3( 8.0f, -1.05f,  8.0f));
-    cube_mesh.vertices.push_back(point3(-8.0f, -1.05f,  8.0f));
-    cube_mesh.indices.insert(
-        cube_mesh.indices.end(),
+    // 地面顶点放在 OBJ 顶点之后，避免覆盖 OBJ 的位置、UV 和法线。
+    const int floor_vertex_start = static_cast<int>(scene_mesh.vertices.size());
+    scene_mesh.vertices.push_back(point3(-8.0f, -1.05f, -8.0f));
+    scene_mesh.vertices.push_back(point3( 8.0f, -1.05f, -8.0f));
+    scene_mesh.vertices.push_back(point3( 8.0f, -1.05f,  8.0f));
+    scene_mesh.vertices.push_back(point3(-8.0f, -1.05f,  8.0f));
+    scene_mesh.indices.insert(
+        scene_mesh.indices.end(),
         {
             floor_vertex_start, floor_vertex_start + 3, floor_vertex_start + 2,
             floor_vertex_start, floor_vertex_start + 2, floor_vertex_start + 1
         }
     );
 
-    // 立方体每个面使用 4 个独立顶点，按面设置 0–1 的 UV。
-    for (int face = 0; face < 6; ++face) {
-        const int base = face * 4;
-
-        if (face == 1) {
-            cube_mesh.vertices[base + 0].uv = make_float2(0.0f, 0.0f);
-            cube_mesh.vertices[base + 1].uv = make_float2(1.0f, 1.0f);
-            cube_mesh.vertices[base + 2].uv = make_float2(1.0f, 0.0f);
-            cube_mesh.vertices[base + 3].uv = make_float2(0.0f, 1.0f);
-        } else {
-            cube_mesh.vertices[base + 0].uv = make_float2(0.0f, 0.0f);
-            cube_mesh.vertices[base + 1].uv = make_float2(1.0f, 0.0f);
-            cube_mesh.vertices[base + 2].uv = make_float2(1.0f, 1.0f);
-            cube_mesh.vertices[base + 3].uv = make_float2(0.0f, 1.0f);
-        }
+    // 给地面设置 UV 和朝上的法线；保留 OBJ 网格已有法线。
+    scene_mesh.vertices[floor_vertex_start + 0].uv = make_float2(0.0f, 0.0f);
+    scene_mesh.vertices[floor_vertex_start + 1].uv = make_float2(1.0f, 0.0f);
+    scene_mesh.vertices[floor_vertex_start + 2].uv = make_float2(1.0f, 1.0f);
+    scene_mesh.vertices[floor_vertex_start + 3].uv = make_float2(0.0f, 1.0f);
+    for (int i = 0; i < 4; ++i) {
+        scene_mesh.vertices[floor_vertex_start + i].normal =
+            vec3(0.0f, 1.0f, 0.0f);
     }
 
-    // 地面四个顶点也映射到完整的 0–1 区域。
-    cube_mesh.vertices[floor_vertex_start + 0].uv = make_float2(0.0f, 0.0f);
-    cube_mesh.vertices[floor_vertex_start + 1].uv = make_float2(1.0f, 0.0f);
-    cube_mesh.vertices[floor_vertex_start + 2].uv = make_float2(1.0f, 1.0f);
-    cube_mesh.vertices[floor_vertex_start + 3].uv = make_float2(0.0f, 1.0f);
-
-    if (!cube_mesh.valid()) {
-        std::fprintf(stderr, "Cube mesh indices are invalid.\n");
+    if (!scene_mesh.valid()) {
+        std::fprintf(stderr, "Scene mesh indices are invalid.\n");
+        cudaFree(device_texture_pixels);
         return 1;
     }
-    cube_mesh.compute_vertex_normals();
 
-    // 不同物体使用不同材质；三角形面按立方体/地面分配材质。
+    // 读取并上传 MTL 的 map_Kd 图片；每个 OBJ 材质可拥有独立贴图。
+    std::vector<unsigned char*> device_mtl_textures(
+        obj_materials.size(), nullptr
+    );
+    std::vector<int> mtl_texture_widths(obj_materials.size(), 0);
+    std::vector<int> mtl_texture_heights(obj_materials.size(), 0);
+
+    auto free_mtl_textures = [&device_mtl_textures]() {
+        for (unsigned char* texture : device_mtl_textures) {
+            if (texture != nullptr) {
+                cudaFree(texture);
+            }
+        }
+    };
+
+    for (std::size_t i = 0; i < obj_materials.size(); ++i) {
+        const std::string& texture_name = obj_materials[i].diffuse_texname;
+        if (texture_name.empty()) {
+            continue;
+        }
+
+        // MTL 中的 map_Kd 路径相对于 assets/models 目录。
+        const std::string texture_path =
+            std::string("../../assets/models/") + texture_name;
+        int source_channels = 0;
+        unsigned char* host_pixels = stbi_load(
+            texture_path.c_str(),
+            &mtl_texture_widths[i],
+            &mtl_texture_heights[i],
+            &source_channels,
+            4 // 统一解码为 RGBA，和 GPU 采样器的四通道布局一致。
+        );
+
+        if (host_pixels == nullptr) {
+            std::fprintf(
+                stderr,
+                "Failed to load MTL texture %s: %s\n",
+                texture_path.c_str(),
+                stbi_failure_reason()
+            );
+            free_mtl_textures();
+            cudaFree(device_texture_pixels);
+            return 1;
+        }
+
+        const std::size_t texture_bytes =
+            static_cast<std::size_t>(mtl_texture_widths[i]) *
+            mtl_texture_heights[i] * 4;
+
+        cudaError_t upload_error =
+            cudaMalloc(&device_mtl_textures[i], texture_bytes);
+        if (upload_error == cudaSuccess) {
+            upload_error = cudaMemcpy(
+                device_mtl_textures[i],
+                host_pixels,
+                texture_bytes,
+                cudaMemcpyHostToDevice
+            );
+        }
+
+        stbi_image_free(host_pixels);
+
+        if (upload_error != cudaSuccess) {
+            std::fprintf(
+                stderr,
+                "Failed to upload MTL texture %s: %s\n",
+                texture_path.c_str(),
+                cudaGetErrorString(upload_error)
+            );
+            free_mtl_textures();
+            cudaFree(device_texture_pixels);
+            return 1;
+        }
+
+        std::printf(
+            "Loaded MTL texture: %s (%d x %d)\n",
+            texture_path.c_str(),
+            mtl_texture_widths[i],
+            mtl_texture_heights[i]
+        );
+    }
+
+    // 不同物体使用不同材质；OBJ 网格和地面分别使用材质 0、1。
     std::vector<material> host_materials;
     host_materials.push_back(make_lambertian(color(0.75f, 0.32f, 0.16f))); // 立方体
     // host_materials.push_back(
@@ -233,18 +423,52 @@ int main() {
     host_materials.push_back(make_dielectric(1.5f)); // 玻璃球
     host_materials.push_back(make_lambertian(color(0.22f, 0.65f, 0.30f))); // 绿色球
 
+    // 保留 OBJ 自带的材质列表顺序，并将 MTL 的 Kd 转为漫反射材质。
+    const int imported_material_base =
+        static_cast<int>(host_materials.size());
+    for (std::size_t i = 0; i < obj_materials.size(); ++i) {
+        const tinyobj::material_t& obj_material = obj_materials[i];
+        const color diffuse_color(
+            obj_material.diffuse[0],
+            obj_material.diffuse[1],
+            obj_material.diffuse[2]
+        );
+
+        if (device_mtl_textures[i] != nullptr) {
+            material textured_material = make_image_lambertian(
+                device_mtl_textures[i],
+                mtl_texture_widths[i],
+                mtl_texture_heights[i]
+            );
+            // PNG 透明区域以 MTL 的 Kd 作为底色合成。
+            textured_material.albedo = diffuse_color;
+            host_materials.push_back(textured_material);
+        } else {
+            host_materials.push_back(make_lambertian(diffuse_color));
+        }
+    }
+
     // 每个 BVH 三角形图元只保存三个索引和材质编号，不复制顶点坐标。
     std::vector<shape> host_shapes;
-    host_shapes.reserve(cube_mesh.triangle_count());
+    host_shapes.reserve(scene_mesh.triangle_count());
     for (std::size_t triangle_index = 0;
-         triangle_index < cube_mesh.triangle_count();
+         triangle_index < scene_mesh.triangle_count();
          ++triangle_index) {
         const std::size_t index_offset = triangle_index * 3;
-        const int material_index = (triangle_index < 12) ? 0 : 1;
+        int material_index = 1; // 地面使用材质 1。
+        if (triangle_index < imported_triangle_count) {
+            const int obj_material_id = imported_material_ids[triangle_index];
+            if (obj_material_id >= 0 &&
+                obj_material_id < static_cast<int>(obj_materials.size())) {
+                material_index = imported_material_base + obj_material_id;
+            } else {
+                material_index = 0; // OBJ 未指定材质时，使用棕色默认材质。
+            }
+        }
         host_shapes.push_back(make_triangle(
-            cube_mesh.indices[index_offset],
-            cube_mesh.indices[index_offset + 1],
-            cube_mesh.indices[index_offset + 2],
+            scene_mesh.indices[index_offset],
+            scene_mesh.indices[index_offset + 1],
+            scene_mesh.indices[index_offset + 2],
             material_index
         ));
     }
@@ -259,7 +483,7 @@ int main() {
     host_bboxes.reserve(host_shapes.size());
     for (const shape& object : host_shapes) {
         host_bboxes.push_back(
-            shape_bbox(object, cube_mesh.vertices.data())
+            shape_bbox(object, scene_mesh.vertices.data())
         );
     }
 
@@ -269,7 +493,7 @@ int main() {
         host_bvh,
         host_shapes,
         host_bboxes,
-        cube_mesh.vertices.data(),
+        scene_mesh.vertices.data(),
         0,
         static_cast<int>(host_shapes.size())
     );
@@ -290,12 +514,12 @@ int main() {
 
     cudaMalloc(
         &device_vertices,
-        cube_mesh.vertices.size() * sizeof(vertex)
+        scene_mesh.vertices.size() * sizeof(vertex)
     );
     cudaMemcpy(
         device_vertices,
-        cube_mesh.vertices.data(),
-        cube_mesh.vertices.size() * sizeof(vertex),
+        scene_mesh.vertices.data(),
+        scene_mesh.vertices.size() * sizeof(vertex),
         cudaMemcpyHostToDevice
     );
 
@@ -393,13 +617,15 @@ int main() {
     cudaFree(device_bvh);
     cudaFree(device_materials);
     cudaFree(device_texture_pixels);
+    free_mtl_textures();
 
     const auto end_time = std::chrono::steady_clock::now();
     const double total_seconds =
         std::chrono::duration<double>(end_time - start_time).count();
     std::printf(
-        "Rendered %d triangles at %d x %d, %d spp, depth %d.\n",
-        world.count,
+        "Rendered %zu mesh triangles (%zu total shapes) at %d x %d, %d spp, depth %d.\n",
+        scene_mesh.triangle_count(),
+        host_shapes.size(),
         width,
         height,
         cam.samples_per_pixel,

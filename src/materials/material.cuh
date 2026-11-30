@@ -99,7 +99,7 @@ __device__ inline float reflectance(float cosine, float ref_idx) {
 
 // 将 sRGB 编码值转换为线性光照值。
 __device__ inline float srgb_to_liner(float c){
-    if(c <= 0.4045f){
+    if(c <= 0.04045f){
         return c / 12.92f;
     }
     return powf((c + 0.055f) / 1.055f,2.4f);

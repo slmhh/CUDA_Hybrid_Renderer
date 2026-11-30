@@ -1,0 +1,6 @@
+newmtl warm
+Kd 0.85 0.30 0.12
+map_Kd ../textures/nailoong.png
+
+newmtl cool
+Kd 0.15 0.35 0.85
