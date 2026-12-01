@@ -4,6 +4,7 @@
 #include "../../src/geometry/hittable_list.cuh"
 #include "../../src/acceleration/bvh.cuh"
 #include "../../src/loading/obj_mesh_loader.cuh"
+#include "../../src/scene/scene_builder.cuh"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "../../third_party/stb_image.h"
@@ -314,29 +315,29 @@ int main() {
     }
 
     // 不同物体使用不同材质；OBJ 网格和地面分别使用材质 0、1。
-    std::vector<material> host_materials;
-    host_materials.push_back(make_lambertian(color(0.75f, 0.32f, 0.16f))); // OBJ 默认材质
-    // host_materials.push_back(
-    //     make_uv_checker_lambertian(
-    //         color(0.88f, 0.88f, 0.88f),
-    //         color(0.12f, 0.12f, 0.12f),
-    //         8.0f
-    //     )
-    // ); // 地面棋盘格
-    host_materials.push_back(
+   scene_builder scene;
+
+    // 给后面的 BVH 和 GPU 上传代码保留原有变量名；
+    // 它们现在引用构建器内部的数组。
+    std::vector<material>& host_materials = scene.materials;
+    std::vector<shape>& host_shapes = scene.shapes;
+
+    // 注册场景固定材质，返回值就是写入 shape 的材质编号。
+    const int obj_default_material =
+        scene.add_material(make_lambertian(color(0.75f, 0.32f, 0.16f)));
+
+    const int floor_material = scene.add_material(
         make_image_lambertian(
             device_texture_pixels,
             texture_width,
             texture_height
         )
-    ); // 地面图片纹理
-    host_materials.push_back(make_metal(color(0.72f, 0.82f, 0.95f), 0.04f)); // 金属球
-    host_materials.push_back(make_dielectric(1.5f)); // 玻璃球
-    host_materials.push_back(make_lambertian(color(0.22f, 0.65f, 0.30f))); // 绿色球
+    );
 
-    // 保留 OBJ 自带的材质列表顺序，并将 MTL 的 Kd 转为漫反射材质。
+    // 按原有顺序追加 OBJ/MTL 材质，这样 OBJ 的材质编号仍能映射到正确位置。
     const int imported_material_base =
         static_cast<int>(host_materials.size());
+
     for (std::size_t i = 0; i < obj_materials.size(); ++i) {
         const tinyobj::material_t& obj_material = obj_materials[i];
         const color diffuse_color(
@@ -351,43 +352,60 @@ int main() {
                 mtl_texture_widths[i],
                 mtl_texture_heights[i]
             );
-            // PNG 透明区域以 MTL 的 Kd 作为底色合成。
             textured_material.albedo = diffuse_color;
-            host_materials.push_back(textured_material);
+            scene.add_material(textured_material);
         } else {
-            host_materials.push_back(make_lambertian(diffuse_color));
+            scene.add_material(make_lambertian(diffuse_color));
         }
     }
 
-    // 每个 BVH 三角形图元只保存三个索引和材质编号，不复制顶点坐标。
-    std::vector<shape> host_shapes;
-    host_shapes.reserve(scene_mesh.triangle_count());
+    // 先为网格的每个三角形算出场景材质编号
+    std::vector<int> triangle_material_indices(
+        scene_mesh.triangle_count(),
+        floor_material
+    );
+
+    // OBJ 三角形使用 MTL 指定的材质；未指定或编号无效时用默认材质。
     for (std::size_t triangle_index = 0;
-         triangle_index < scene_mesh.triangle_count();
-         ++triangle_index) {
-        const std::size_t index_offset = triangle_index * 3;
-        int material_index = 1; // 地面使用材质 1。
-        if (triangle_index < imported_triangle_count) {
-            const int obj_material_id = imported_material_ids[triangle_index];
-            if (obj_material_id >= 0 &&
-                obj_material_id < static_cast<int>(obj_materials.size())) {
-                material_index = imported_material_base + obj_material_id;
-            } else {
-                material_index = 0; // OBJ 未指定材质时，使用棕色默认材质。
-            }
+        triangle_index < imported_triangle_count;
+        ++triangle_index) {
+        const int obj_material_id = imported_material_ids[triangle_index];
+
+        if (obj_material_id >= 0 &&
+            obj_material_id < static_cast<int>(obj_materials.size())) {
+            triangle_material_indices[triangle_index] =
+                imported_material_base + obj_material_id;
+        } else {
+            triangle_material_indices[triangle_index] =
+                obj_default_material;
         }
-        host_shapes.push_back(make_triangle(
-            scene_mesh.indices[index_offset],
-            scene_mesh.indices[index_offset + 1],
-            scene_mesh.indices[index_offset + 2],
-            material_index
-        ));
     }
 
-    // 添加金属、玻璃和漫反射球体，展示不同材质的散射效果。
-    host_shapes.push_back(make_sphere(point3(-2.25f, -0.60f, 0.0f), 0.45f, 2));
-    host_shapes.push_back(make_sphere(point3( 2.10f, -0.72f, 0.2f), 0.33f, 3));
-    host_shapes.push_back(make_sphere(point3( 0.0f, -0.68f, 2.0f), 0.37f, 4));
+    if (!scene.add_mesh(scene_mesh, triangle_material_indices)) {
+        std::fprintf(stderr, "创建mesh到屏幕失败.\n");
+        free_mtl_textures();
+        cudaFree(device_texture_pixels);
+        return 1;
+    }
+
+    // 球体创建时传入对应材质编号，构建器负责写入 shape。
+    scene.add_sphere(
+        point3(-2.25f, -0.60f, 0.0f),
+        0.45f,
+        make_metal(color(0.72f, 0.82f, 0.95f), 0.04f)
+    );
+
+    scene.add_sphere(
+        point3(2.10f, -0.72f, 0.2f),
+        0.33f,
+        make_dielectric(1.5f)
+    );
+
+    scene.add_sphere(
+        point3(0.0f, -0.68f, 2.0f),
+        0.37f,
+        make_lambertian(color(0.22f, 0.65f, 0.30f))
+    );
 
     // CPU 端从索引和顶点位置计算每个三角形的 AABB，再构建 BVH。
     std::vector<aabb> host_bboxes;
