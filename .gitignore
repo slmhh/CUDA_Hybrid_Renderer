@@ -4,7 +4,8 @@
 *.ptx
 *.cubin
 *.fatbin
-/docs/plan
+*.Identifier
 *.ppm
+/docs/plan
 /examples/basic/build
 /examples/basic/results

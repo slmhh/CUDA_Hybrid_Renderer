@@ -3,12 +3,10 @@
 #include "../../src/geometry/mesh.cuh"
 #include "../../src/geometry/hittable_list.cuh"
 #include "../../src/acceleration/bvh.cuh"
+#include "../../src/loading/obj_mesh_loader.cuh"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "../../third_party/stb_image.h"
-
-#define TINYOBJLOADER_IMPLEMENTATION
-#include "../../third_party/tiny_obj_loader.h"
 
 #include <chrono>
 #include <cstdio>
@@ -120,23 +118,18 @@ int main() {
     stbi_image_free(test_pixels);
 
     // 加载 Nailong OBJ、关联的 MTL 材质和纹理。
-    tinyobj::attrib_t obj_attrib;
-    std::vector<tinyobj::shape_t> obj_shapes;
-    std::vector<tinyobj::material_t> obj_materials;
+    obj_mesh_source imported_obj;
     std::string obj_warning;
     std::string obj_error;
 
     const std::string obj_directory = "../../assets/models/nailong/";
     const std::string obj_path = obj_directory + "big_nailong.obj";
-    const bool obj_loaded = tinyobj::LoadObj(
-        &obj_attrib,
-        &obj_shapes,
-        &obj_materials,
-        &obj_warning,
-        &obj_error,
-        obj_path.c_str(),
-        obj_directory.c_str(),
-        true // 将 OBJ 中的多边形面三角化
+
+    const bool obj_loaded = load_obj_source(
+        obj_path,
+        imported_obj,
+        obj_warning,
+        obj_error
     );
 
     if (!obj_warning.empty()) {
@@ -149,80 +142,17 @@ int main() {
         return 1;
     }
 
+    auto& obj_attrib = imported_obj.attrib;
     if (obj_attrib.vertices.size() < 3) {
         std::fprintf(stderr, "OBJ contains no vertex positions.\n");
         cudaFree(device_texture_pixels);
         return 1;
     }
 
-    // 该模型按 Z-up 处理：先绕 X 轴 -90° 转为 Y-up，再绕 Y 轴朝向摄像机。
-    const float up_axis_rotation = degrees_to_radians(-90.0f);
-    const float up_cos = cosf(up_axis_rotation);
-    const float up_sin = sinf(up_axis_rotation);
-    const float model_yaw = degrees_to_radians(34.0f);
-    const float yaw_cos = cosf(model_yaw);
-    const float yaw_sin = sinf(model_yaw);
-
-    // 点和方向使用同一组旋转；方向变换不包含平移。
-    auto orient_position = [up_cos, up_sin, yaw_cos, yaw_sin](const point3& p) {
-        const float x_after_x = p.x;
-        const float y_after_x = up_cos * p.y - up_sin * p.z;
-        const float z_after_x = up_sin * p.y + up_cos * p.z;
-        return point3(
-            yaw_cos * x_after_x + yaw_sin * z_after_x,
-            y_after_x,
-            -yaw_sin * x_after_x + yaw_cos * z_after_x
-        );
-    };
-    auto orient_direction = [up_cos, up_sin, yaw_cos, yaw_sin](const vec3& v) {
-        const float x_after_x = v.x;
-        const float y_after_x = up_cos * v.y - up_sin * v.z;
-        const float z_after_x = up_sin * v.y + up_cos * v.z;
-        return vec3(
-            yaw_cos * x_after_x + yaw_sin * z_after_x,
-            y_after_x,
-            -yaw_sin * x_after_x + yaw_cos * z_after_x
-        );
-    };
+    auto& obj_shapes = imported_obj.shapes;
+    auto& obj_materials = imported_obj.materials;
 
     // 用旋转后的坐标计算包围盒，避免把模型放倒或放到地面以下。
-    const point3 first_oriented_position = orient_position(point3(
-        obj_attrib.vertices[0],
-        obj_attrib.vertices[1],
-        obj_attrib.vertices[2]
-    ));
-    point3 oriented_min = first_oriented_position;
-    point3 oriented_max = first_oriented_position;
-    for (std::size_t i = 0; i + 2 < obj_attrib.vertices.size(); i += 3) {
-        const point3 oriented_position = orient_position(point3(
-            obj_attrib.vertices[i + 0],
-            obj_attrib.vertices[i + 1],
-            obj_attrib.vertices[i + 2]
-        ));
-        oriented_min.x = fminf(oriented_min.x, oriented_position.x);
-        oriented_min.y = fminf(oriented_min.y, oriented_position.y);
-        oriented_min.z = fminf(oriented_min.z, oriented_position.z);
-        oriented_max.x = fmaxf(oriented_max.x, oriented_position.x);
-        oriented_max.y = fmaxf(oriented_max.y, oriented_position.y);
-        oriented_max.z = fmaxf(oriented_max.z, oriented_position.z);
-    }
-
-    const float obj_height = oriented_max.y - oriented_min.y;
-    if (obj_height <= 1e-8f) {
-        std::fprintf(stderr, "OBJ has a degenerate vertical extent after orientation.\n");
-        cudaFree(device_texture_pixels);
-        return 1;
-    }
-
-    const point3 oriented_center(
-        0.5f * (oriented_min.x + oriented_max.x),
-        0.0f,
-        0.5f * (oriented_min.z + oriented_max.z)
-    );
-    const float target_model_height = 1.8f;
-    const float model_scale = target_model_height / obj_height;
-    constexpr float floor_height = -1.05f;
-
     std::size_t obj_triangle_count = 0;
     for (const tinyobj::shape_t& obj_shape : obj_shapes) {
         obj_triangle_count += obj_shape.mesh.indices.size() / 3;
@@ -237,136 +167,28 @@ int main() {
         obj_materials.size()
     );
 
-    // 将 tinyobjloader 的分离索引转换为项目使用的 vertex + indices Mesh。
-    mesh imported_mesh;
-    // 与 imported_mesh 中每个三角形一一对应，保存其 OBJ/MTL 材质编号。
-    std::vector<int> imported_material_ids;
+    // 将 OBJ 原始数据转换为渲染器使用的 mesh。
+    obj_mesh_data converted_obj;
+    std::string conversion_error;
 
-    for (const tinyobj::shape_t& obj_shape : obj_shapes) {
-        const auto& obj_indices = obj_shape.mesh.indices;
-
-        if (obj_indices.size() % 3 != 0) {
-            std::fprintf(stderr, "OBJ indices are not triangulated.\n");
-            cudaFree(device_texture_pixels);
-            return 1;
-        }
-
-        // LoadObj 已要求三角化，因此每 3 个索引对应一个三角形。
-        for (std::size_t i = 0; i < obj_indices.size(); i += 3) {
-            const std::size_t face_index = i / 3;
-            const int material_id =
-                (face_index < obj_shape.mesh.material_ids.size())
-                    ? obj_shape.mesh.material_ids[face_index]
-                    : -1;
-            imported_material_ids.push_back(material_id);
-
-            vertex triangle_vertices[3];
-
-            // 逐个读取三角形的三个角点。
-            for (int corner = 0; corner < 3; ++corner) {
-                const tinyobj::index_t& obj_index = obj_indices[i + corner];
-
-                if (obj_index.vertex_index < 0) {
-                    std::fprintf(stderr, "OBJ has an invalid position index.\n");
-                    cudaFree(device_texture_pixels);
-                    return 1;
-                }
-
-                const std::size_t p =
-                    static_cast<std::size_t>(obj_index.vertex_index) * 3;
-
-                if (p + 2 >= obj_attrib.vertices.size()) {
-                    std::fprintf(stderr, "OBJ position index is out of range.\n");
-                    cudaFree(device_texture_pixels);
-                    return 1;
-                }
-
-                const point3 source_position(
-                    obj_attrib.vertices[p + 0],
-                    obj_attrib.vertices[p + 1],
-                    obj_attrib.vertices[p + 2]
-                );
-                const point3 oriented_position = orient_position(source_position);
-                triangle_vertices[corner].position = point3(
-                    (oriented_position.x - oriented_center.x) * model_scale,
-                    floor_height + (oriented_position.y - oriented_min.y) * model_scale,
-                    (oriented_position.z - oriented_center.z) * model_scale
-                );
-
-                // OBJ 的 UV 使用独立索引；缺少 UV 时保留默认值 (0, 0)。
-                if (obj_index.texcoord_index >= 0) {
-                    const std::size_t t =
-                        static_cast<std::size_t>(obj_index.texcoord_index) * 2;
-
-                    if (t + 1 >= obj_attrib.texcoords.size()) {
-                        std::fprintf(stderr, "OBJ UV index is out of range.\n");
-                        cudaFree(device_texture_pixels);
-                        return 1;
-                    }
-
-                    triangle_vertices[corner].uv = make_float2(
-                        obj_attrib.texcoords[t + 0],
-                        obj_attrib.texcoords[t + 1]
-                    );
-                }
-
-                // OBJ 法线使用独立索引；缺失的法线之后用面法线补齐。
-                if (obj_index.normal_index >= 0) {
-                    const std::size_t n =
-                        static_cast<std::size_t>(obj_index.normal_index) * 3;
-
-                    if (n + 2 >= obj_attrib.normals.size()) {
-                        std::fprintf(stderr, "OBJ normal index is out of range.\n");
-                        cudaFree(device_texture_pixels);
-                        return 1;
-                    }
-
-                    triangle_vertices[corner].normal = unit_vector(vec3(
-                        obj_attrib.normals[n + 0],
-                        obj_attrib.normals[n + 1],
-                        obj_attrib.normals[n + 2]
-                    ));
-                }
-            }
-
-            // 顶点法线也乘同一旋转矩阵，确保几何旋转后光照方向一致。
-            for (int corner = 0; corner < 3; ++corner) {
-                if (!triangle_vertices[corner].normal.near_zero()) {
-                    triangle_vertices[corner].normal = unit_vector(
-                        orient_direction(triangle_vertices[corner].normal)
-                    );
-                }
-            }
-
-            // 缺少法线时，用三角形两条边的叉积生成几何法线。
-            const vec3 face_cross = cross(
-                triangle_vertices[1].position - triangle_vertices[0].position,
-                triangle_vertices[2].position - triangle_vertices[0].position
-            );
-            const vec3 face_normal = face_cross.near_zero()
-                ? vec3(0.0f, 0.0f, 0.0f)
-                : unit_vector(face_cross);
-
-            for (int corner = 0; corner < 3; ++corner) {
-                if (triangle_vertices[corner].normal.near_zero()) {
-                    triangle_vertices[corner].normal = face_normal;
-                }
-
-                // 每个面角先展开为独立顶点，避免 OBJ 的分离索引被错误合并。
-                const int new_index =
-                    static_cast<int>(imported_mesh.vertices.size());
-
-                imported_mesh.vertices.push_back(triangle_vertices[corner]);
-                imported_mesh.indices.push_back(new_index);
-            }
-        }
-    }
-
-    if (!imported_mesh.valid()) {
-        std::fprintf(stderr, "Converted OBJ mesh is invalid.\n");
+    if (!convert_obj_mesh(
+            imported_obj,
+            1.8f,   // 目标模型高度
+            -1.05f, // 地面高度
+            34.0f,  // 绕 Y 轴的朝向角
+            converted_obj,
+            conversion_error
+        )) {
+        std::fprintf(stderr, "OBJ conversion failed: %s\n",
+                    conversion_error.c_str());
         cudaFree(device_texture_pixels);
         return 1;
     }
+
+    // 使用转换结果；材质编号按三角形顺序保存。
+    mesh& imported_mesh = converted_obj.geometry;
+    std::vector<int>& imported_material_ids =
+        converted_obj.triangle_material_ids;
 
     std::printf(
         "Converted mesh: %zu vertices, %zu triangles\n",
