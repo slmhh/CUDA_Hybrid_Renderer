@@ -4,6 +4,7 @@
 #include "../geometry/shape.cuh"
 #include "../geometry/mesh.cuh"
 #include "../materials/material.cuh"
+#include "../acceleration/bvh.cuh"
 
 #include<vector>
 
@@ -11,6 +12,8 @@
 struct scene_builder{
     std::vector<shape> shapes;
     std::vector<material> materials;
+    std::vector<aabb> shape_bounds;
+    std::vector<bvh_node> bvh_nodes;
 
     // 注册材质，返回它在材质数组中的编号
     int add_material(const material& surface){
@@ -85,6 +88,33 @@ struct scene_builder{
             ));
         }
         return true;
+    }
+
+    bool build_acceleration(const vertex* vertices){
+        if(vertices == nullptr || shapes.empty()){
+            return false;
+        }
+
+        shape_bounds.clear();
+        bvh_nodes.clear();
+
+        shape_bounds.reserve(shapes.size());
+        for(const shape& object : shapes){
+            shape_bounds.push_back(shape_bbox(object,vertices));
+        }
+
+        bvh_nodes.reserve(shapes.size() * 2);
+
+        const int root_index = ::build_bvh(
+            bvh_nodes,
+            shapes,
+            shape_bounds,
+            vertices,
+            0,
+            static_cast<int>(shapes.size())
+        );
+
+        return root_index == 0 && !bvh_nodes.empty();
     }
 };
 

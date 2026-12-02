@@ -5,6 +5,7 @@
 #include "../../src/acceleration/bvh.cuh"
 #include "../../src/loading/obj_mesh_loader.cuh"
 #include "../../src/scene/scene_builder.cuh"
+#include "../../src/gpu/cuda/device_scene.cuh"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "../../third_party/stb_image.h"
@@ -408,74 +409,25 @@ int main() {
     );
 
     // CPU 端从索引和顶点位置计算每个三角形的 AABB，再构建 BVH。
-    std::vector<aabb> host_bboxes;
-    host_bboxes.reserve(host_shapes.size());
-    for (const shape& object : host_shapes) {
-        host_bboxes.push_back(
-            shape_bbox(object, scene_mesh.vertices.data())
-        );
+    if(!scene.build_acceleration(scene_mesh.vertices.data())){
+        std::fprintf(stderr,"构建BVH失败\n");
+        free_mtl_textures();
+        cudaFree(device_texture_pixels);
+        return 1;
     }
 
-    std::vector<bvh_node> host_bvh;
-    host_bvh.reserve(host_shapes.size() * 2);
-    build_bvh(
-        host_bvh,
-        host_shapes,
-        host_bboxes,
-        scene_mesh.vertices.data(),
-        0,
-        static_cast<int>(host_shapes.size())
-    );
+    std::vector<bvh_node>& host_bvh = scene.bvh_nodes;
 
     // 上传索引图元、共享顶点、BVH 和材质到 GPU。
-    shape* device_shapes = nullptr;
-    vertex* device_vertices = nullptr;
-    bvh_node* device_bvh = nullptr;
-    material* device_materials = nullptr;
-
-    cudaMalloc(&device_shapes, host_shapes.size() * sizeof(shape));
-    cudaMemcpy(
-        device_shapes,
-        host_shapes.data(),
-        host_shapes.size() * sizeof(shape),
-        cudaMemcpyHostToDevice
-    );
-
-    cudaMalloc(
-        &device_vertices,
-        scene_mesh.vertices.size() * sizeof(vertex)
-    );
-    cudaMemcpy(
-        device_vertices,
-        scene_mesh.vertices.data(),
-        scene_mesh.vertices.size() * sizeof(vertex),
-        cudaMemcpyHostToDevice
-    );
-
-    cudaMalloc(&device_bvh, host_bvh.size() * sizeof(bvh_node));
-    cudaMemcpy(
-        device_bvh,
-        host_bvh.data(),
-        host_bvh.size() * sizeof(bvh_node),
-        cudaMemcpyHostToDevice
-    );
-
-    cudaMalloc(&device_materials, host_materials.size() * sizeof(material));
-    cudaMemcpy(
-        device_materials,
-        host_materials.data(),
-        host_materials.size() * sizeof(material),
-        cudaMemcpyHostToDevice
-    );
-
-    hittable_list world;
-    world.objects = device_shapes;
-    world.vertices = device_vertices;
-    world.materials = device_materials;
-    world.count = static_cast<int>(host_shapes.size());
-    world.material_count = static_cast<int>(host_materials.size());
-    world.bvh_nodes = device_bvh;
-    world.bvh_count = static_cast<int>(host_bvh.size());
+    device_scene gpu_scene;
+    std::string upload_error;
+    if(!gpu_scene.upload(scene,scene_mesh,upload_error)){
+        std::fprintf(stderr,"GPU scene上传失败: %s\n",upload_error.c_str());
+        free_mtl_textures();
+        cudaFree(device_texture_pixels);
+        return 1;
+    }
+    hittable_list world = gpu_scene.view;
 
     // 提高分辨率和每像素随机采样数，降低轮廓边缘的锯齿与采样噪声。
     camera cam;
@@ -541,10 +493,6 @@ int main() {
     std::fclose(image_file);
 
     cudaFree(device_output);
-    cudaFree(device_shapes);
-    cudaFree(device_vertices);
-    cudaFree(device_bvh);
-    cudaFree(device_materials);
     cudaFree(device_texture_pixels);
     free_mtl_textures();
 
