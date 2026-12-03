@@ -241,82 +241,191 @@ int main() {
     std::vector<int> mtl_texture_widths(obj_materials.size(), 0);
     std::vector<int> mtl_texture_heights(obj_materials.size(), 0);
 
-    auto free_mtl_textures = [&device_mtl_textures]() {
-        for (unsigned char* texture : device_mtl_textures) {
-            if (texture != nullptr) {
-                cudaFree(texture);
+    std::vector<unsigned char*> device_roughness_textures(
+        obj_materials.size(), nullptr
+    );
+    std::vector<int> roughness_widths(obj_materials.size(), 0);
+    std::vector<int> roughness_heights(obj_materials.size(), 0);
+
+    std::vector<unsigned char*> device_metallic_textures(
+        obj_materials.size(), nullptr
+    );
+    std::vector<int> metallic_widths(obj_materials.size(), 0);
+    std::vector<int> metallic_heights(obj_materials.size(), 0);
+
+    auto free_mtl_textures = [&]() {
+        auto free_texture_array = [](std::vector<unsigned char*>& textures) {
+            for (unsigned char* texture : textures) {
+                if (texture != nullptr) {
+                    cudaFree(texture);
+                    texture = nullptr;
+                }
             }
-        }
+        };
+
+        free_texture_array(device_mtl_textures);
+        free_texture_array(device_roughness_textures);
+        free_texture_array(device_metallic_textures);
     };
 
+        // 将一张图片解码为 RGBA，并上传到指定的 GPU 缓冲区。
+    auto load_and_upload_texture =
+        [&](const std::string& texture_name,
+            unsigned char*& device_pixels,
+            int& width,
+            int& height,
+            const char* texture_type) -> bool {
+            if (texture_name.empty()) {
+                return true; // 贴图可选；留空表示使用材质标量值。
+            }
+
+            const std::string texture_path = obj_directory + texture_name;
+            int source_channels = 0;
+
+            unsigned char* host_pixels = stbi_load(
+                texture_path.c_str(),
+                &width,
+                &height,
+                &source_channels,
+                4
+            );
+
+            if (host_pixels == nullptr) {
+                std::fprintf(
+                    stderr,
+                    "Failed to load %s texture %s: %s\n",
+                    texture_type,
+                    texture_path.c_str(),
+                    stbi_failure_reason()
+                );
+                return false;
+            }
+
+            const std::size_t texture_bytes =
+                static_cast<std::size_t>(width) * height * 4;
+
+            cudaError_t result =
+                cudaMalloc(reinterpret_cast<void**>(&device_pixels), texture_bytes);
+
+            if (result == cudaSuccess) {
+                result = cudaMemcpy(
+                    device_pixels,
+                    host_pixels,
+                    texture_bytes,
+                    cudaMemcpyHostToDevice
+                );
+            }
+
+            const std::size_t pixel_count =
+            static_cast<std::size_t>(width) * height;
+
+            unsigned int min_value = 255;
+            unsigned int max_value = 0;
+            double sum = 0.0;
+
+            for (std::size_t pixel = 0; pixel < pixel_count; ++pixel) {
+                // stbi_load 强制读成 RGBA；每个像素占 4 字节，
+                // pixel * 4 指向这个像素的 R 通道。
+                const unsigned int value = host_pixels[pixel * 4];
+
+                if (value < min_value) min_value = value;
+                if (value > max_value) max_value = value;
+                sum += value;
+            }
+
+            std::printf(
+                "%s R channel: min=%u, max=%u, average=%.1f\\n",
+                texture_type,
+                min_value,
+                max_value,
+                sum / pixel_count
+            );
+
+            stbi_image_free(host_pixels);
+
+            if (result != cudaSuccess) {
+                std::fprintf(
+                    stderr,
+                    "Failed to upload %s texture %s: %s\n",
+                    texture_type,
+                    texture_path.c_str(),
+                    cudaGetErrorString(result)
+                );
+
+                if (device_pixels != nullptr) {
+                    cudaFree(device_pixels);
+                    device_pixels = nullptr;
+                }
+                return false;
+            }
+
+            std::printf(
+                "Loaded %s texture: %s (%d x %d)\n",
+                texture_type,
+                texture_path.c_str(),
+                width,
+                height
+            );
+            return true;
+        };
+
     for (std::size_t i = 0; i < obj_materials.size(); ++i) {
-        const std::string& texture_name = obj_materials[i].diffuse_texname;
-        if (texture_name.empty()) {
-            continue;
-        }
-
-        // MTL 中的 map_Kd 路径相对于 assets/models 目录。
-        const std::string texture_path = obj_directory + texture_name;
-        int source_channels = 0;
-        unsigned char* host_pixels = stbi_load(
-            texture_path.c_str(),
-            &mtl_texture_widths[i],
-            &mtl_texture_heights[i],
-            &source_channels,
-            4 // 统一解码为 RGBA，和 GPU 采样器的四通道布局一致。
-        );
-
-        if (host_pixels == nullptr) {
-            std::fprintf(
-                stderr,
-                "Failed to load MTL texture %s: %s\n",
-                texture_path.c_str(),
-                stbi_failure_reason()
-            );
-            free_mtl_textures();
-            cudaFree(device_texture_pixels);
-            return 1;
-        }
-
-        const std::size_t texture_bytes =
-            static_cast<std::size_t>(mtl_texture_widths[i]) *
-            mtl_texture_heights[i] * 4;
-
-        cudaError_t upload_error =
-            cudaMalloc(&device_mtl_textures[i], texture_bytes);
-        if (upload_error == cudaSuccess) {
-            upload_error = cudaMemcpy(
+        if (!load_and_upload_texture(
+                obj_materials[i].diffuse_texname,
                 device_mtl_textures[i],
-                host_pixels,
-                texture_bytes,
-                cudaMemcpyHostToDevice
-            );
-        }
-
-        stbi_image_free(host_pixels);
-
-        if (upload_error != cudaSuccess) {
-            std::fprintf(
-                stderr,
-                "Failed to upload MTL texture %s: %s\n",
-                texture_path.c_str(),
-                cudaGetErrorString(upload_error)
-            );
+                mtl_texture_widths[i],
+                mtl_texture_heights[i],
+                "Base Color")) {
             free_mtl_textures();
             cudaFree(device_texture_pixels);
             return 1;
         }
+    }
 
-        std::printf(
-            "Loaded MTL texture: %s (%d x %d)\n",
-            texture_path.c_str(),
-            mtl_texture_widths[i],
-            mtl_texture_heights[i]
-        );
+        for (std::size_t i = 0; i < obj_materials.size(); ++i) {
+        const tinyobj::material_t& obj_material = obj_materials[i];
+
+        // 兼容现代 MTL 名称，并回退到模型当前使用的旧式字段。
+        const std::string& roughness_name =
+            !obj_material.roughness_texname.empty()
+                ? obj_material.roughness_texname
+                : obj_material.specular_highlight_texname;
+
+        std::string metallic_name =
+            !obj_material.metallic_texname.empty()
+                ? obj_material.metallic_texname
+                : obj_material.reflection_texname;
+
+        // tinyobjloader recognizes `refl`, while this MTL uses Blender's
+        // `map_refl`; unsupported keys are preserved in unknown_parameter.
+        if (metallic_name.empty()) {
+            const auto legacy_metallic =
+                obj_material.unknown_parameter.find("map_refl");
+            if (legacy_metallic != obj_material.unknown_parameter.end()) {
+                metallic_name = legacy_metallic->second;
+            }
+        }
+
+        if (!load_and_upload_texture(
+                roughness_name,
+                device_roughness_textures[i],
+                roughness_widths[i],
+                roughness_heights[i],
+                "Roughness") ||
+            !load_and_upload_texture(
+                metallic_name,
+                device_metallic_textures[i],
+                metallic_widths[i],
+                metallic_heights[i],
+                "Metallic")) {
+            free_mtl_textures();
+            cudaFree(device_texture_pixels);
+            return 1;
+        }
     }
 
     // 不同物体使用不同材质；OBJ 网格和地面分别使用材质 0、1。
-   scene_builder scene;
+    scene_builder scene;
 
     // 给后面的 BVH 和 GPU 上传代码保留原有变量名；
     // 它们现在引用构建器内部的数组。
@@ -347,17 +456,46 @@ int main() {
             obj_material.diffuse[2]
         );
 
+        // 每个 OBJ 材质都使用 PBR 散射；Base Color 贴图是可选的。
+        material imported_material = make_pbr_material(diffuse_color);
         if (device_mtl_textures[i] != nullptr) {
-            material textured_material = make_image_lambertian(
-                device_mtl_textures[i],
-                mtl_texture_widths[i],
-                mtl_texture_heights[i]
-            );
-            textured_material.albedo = diffuse_color;
-            scene.add_material(textured_material);
-        } else {
-            scene.add_material(make_lambertian(diffuse_color));
+            imported_material.use_image_texture = true;
+            imported_material.image_pixels = device_mtl_textures[i];
+            imported_material.image_width = mtl_texture_widths[i];
+            imported_material.image_height = mtl_texture_heights[i];
         }
+
+        // 将 MTL 标量参数限制在物理有效范围 [0, 1]。
+        imported_material.metallic = fminf(
+            fmaxf(static_cast<float>(obj_material.metallic), 0.0f),
+            1.0f
+        );
+
+        const float mtl_roughness =
+            obj_material.roughness > 0.0f
+                ? static_cast<float>(obj_material.roughness)
+                : 0.6f;  // 当前模型只提供粗糙度贴图，标量值缺省时先用中间值
+
+        imported_material.roughness = fminf(
+            fmaxf(mtl_roughness, 0.0f),
+            1.0f
+        );
+
+        imported_material.roughness_pixels =
+            device_roughness_textures[i];
+        imported_material.roughness_width =
+            roughness_widths[i];
+        imported_material.roughness_height =
+            roughness_heights[i];
+
+        imported_material.metallic_pixels = 
+            device_metallic_textures[i];
+        imported_material.metallic_width =
+            metallic_widths[i];
+        imported_material.metallic_height =
+            metallic_heights[i];
+
+        scene.add_material(imported_material);
     }
 
     // 先为网格的每个三角形算出场景材质编号

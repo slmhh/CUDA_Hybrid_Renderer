@@ -6,7 +6,8 @@
 enum MaterialType{
     LAMBERTIAN = 0,
     METAL      = 1,
-    DIELECTRIC = 2
+    DIELECTRIC = 2,
+    PBR        = 3
 };
 
 struct material{
@@ -14,6 +15,8 @@ struct material{
     color albedo;
     float fuzz;
     float ir;
+    float metallic;         // 金属度：0 表示非金属，1 表示金属
+    float roughness;        // 粗糙度：越小反射越清晰，越大反射越模糊
     bool use_uv_checker;    // 是否启用棋盘格
     float checker_scale;    // UV 每个方向分成多少格
     color checker_color_a;
@@ -23,11 +26,22 @@ struct material{
     int image_width;
     int image_height;
 
+    const unsigned char* roughness_pixels;
+    int roughness_width;
+    int roughness_height;
+
+    const unsigned char* metallic_pixels;
+    int metallic_width;
+    int metallic_height;
+
+
     __host__ __device__ material()
         : type(LAMBERTIAN), 
         albedo(1.0f, 1.0f, 1.0f),
         fuzz(0.0f),
         ir(1.0f),
+        metallic(0.0f),
+        roughness(1.0f),
         use_uv_checker(false),
         checker_scale(8.0f),
         checker_color_a(1.0f,1.0f,1.0f),
@@ -35,7 +49,13 @@ struct material{
         use_image_texture(false),
         image_pixels(nullptr),
         image_width(0),
-        image_height(0) {}
+        image_height(0),
+        roughness_pixels(nullptr),
+        roughness_width(0),
+        roughness_height(0),
+        metallic_pixels(nullptr),
+        metallic_width(0),
+        metallic_height(0){}
 };
 
 inline material make_lambertian(const color& a) {
@@ -50,6 +70,8 @@ inline material make_metal(const color& a, float f) {
     m.type = METAL;
     m.albedo = a;
     m.fuzz = (f < 1.0f) ? f : 1.0f;
+    m.metallic = 1.0f;
+    m.roughness = m.fuzz;
     return m;
 }
 
@@ -90,11 +112,202 @@ inline material make_image_lambertian(
     return m;
 }
 
+inline material make_pbr_material(const color& base_color){
+    material m;
+    m.type = PBR;
+    m.albedo = base_color;
+    return m;
+}
+
 // Schlick 近似
 __device__ inline float reflectance(float cosine, float ref_idx) {
     float r0 = (1.0f - ref_idx) / (1.0f + ref_idx);
     r0 = r0 * r0;
     return r0 + (1.0f - r0) * powf(1.0f - cosine, 5.0f);
+}
+
+// GGX 法线分布函数
+__device__ inline float ggx_distribution(
+    float n_dot_h,
+    float roughness
+){
+    n_dot_h = fminf(fmaxf(n_dot_h, 0.0f), 1.0f);
+    roughness = fminf(fmaxf(roughness, 0.04f), 1.0f);
+
+    const float alpha = roughness * roughness;
+    const float alpha_squared = alpha * alpha;
+
+    const float n_dot_h_squared = n_dot_h * n_dot_h;
+    const float denominator = n_dot_h_squared * (alpha_squared - 1.0f) + 1.0f;
+
+    constexpr float pi = 3.141592653589f;
+    return alpha_squared / (pi * denominator * denominator);
+}
+
+// Schlick Fresnel 近似
+__device__ inline color fresnel_schlick(
+    float cos_theta,
+    const color& f0
+){
+    cos_theta = fminf(fmaxf(cos_theta,0.0f),1.0f);
+
+    const float one_minus_cosine = 1.0f - cos_theta;
+    const float factor = one_minus_cosine * one_minus_cosine * one_minus_cosine * one_minus_cosine * one_minus_cosine;
+
+    return f0 + (color(1.0f,1.0f,1.0f) - f0) * factor;
+}
+
+// 单个方向上的 GGX-Smith 几何可见性
+__device__ inline float ggx_smith_g1(
+    float n_dot_direction,
+    float roughness
+){
+    n_dot_direction = fminf(fmaxf(n_dot_direction,0.0f),1.0f);
+    roughness = fminf(fmaxf(roughness,0.04f),1.0f);
+
+    const float alpha = roughness * roughness;
+    const float alpha_squared = alpha * alpha;
+    const float n_dot_direction_squared = n_dot_direction * n_dot_direction;
+
+    const float root = sqrtf(
+        alpha_squared +
+        (1.0f - alpha_squared) * n_dot_direction_squared
+    );
+
+    const float denominator = n_dot_direction + root;
+    return denominator > 0.0f
+        ? (2.0f * n_dot_direction) / denominator
+        : 0.0f;
+}
+
+__device__ inline float ggx_geometry_smith(
+    float n_dot_v,
+    float n_dot_l,
+    float roughness
+){
+    return ggx_smith_g1(n_dot_v,roughness) * ggx_smith_g1(n_dot_l,roughness);
+}
+
+// Cook–Torrance 微表面 BRDF
+__device__ inline color cook_torrance_brdf(
+    const vec3& normal,
+    const vec3& view_direction,
+    const vec3& light_direction,
+    const color& base_color,
+    float metallic,
+    float roughness
+){
+    const vec3 n = unit_vector(normal);
+    const vec3 v = unit_vector(view_direction);
+    const vec3 l = unit_vector(light_direction);
+
+    const vec3 half_sum = v + l;
+    if(half_sum.near_zero()){
+        return color(0.0f,0.0f,0.0f);
+    }
+    const vec3 h = unit_vector(half_sum);
+
+    const float n_dot_v = fmaxf(dot(n, v), 0.0f);
+    const float n_dot_l = fmaxf(dot(n, l), 0.0f);
+    const float n_dot_h = fmaxf(dot(n, h), 0.0f);
+    const float v_dot_h = fmaxf(dot(v, h), 0.0f);
+
+    if(n_dot_v <= 0.0f || n_dot_l <= 0.0f){
+        return color(0.0f,0.0f,0.0f);
+    }
+
+    metallic = fminf(fmaxf(metallic, 0.0f), 1.0f);
+    roughness = fminf(fmaxf(roughness, 0.04f), 1.0f);
+
+    const color dielectric_f0(0.04f,0.04f,0.04f);
+    const color f0 = (1.0f - metallic) * dielectric_f0 + metallic * base_color;
+
+    const color fresnel = fresnel_schlick(v_dot_h,f0);
+    const float distribution = ggx_distribution(n_dot_h, roughness);
+    const float geometry =
+        ggx_geometry_smith(n_dot_v, n_dot_l, roughness);
+
+    constexpr float pi = 3.1415926535897932385f;
+    const float specular_denominator = 4.0f * n_dot_v * n_dot_l;
+
+    const color specular = fresnel * (distribution * geometry / specular_denominator);
+    const color diffuse = (color(1.0f, 1.0f, 1.0f) - fresnel) * base_color * ((1.0f - metallic) / pi);
+
+    return diffuse + specular;
+}
+
+// 按 GGX 法线分布采样一个微表面法线 H
+__device__ inline vec3 sample_ggx_half_vector(
+    const vec3& normal,
+    float roughness,
+    curandState* state
+){
+    const vec3 n = unit_vector(normal);
+    roughness = fminf(fmaxf(roughness, 0.04f), 1.0f);
+
+    const float alpha = roughness * roughness;
+    const float alpha_squared = alpha * alpha;
+
+    // 两个均匀随机数分别决定方位角和极角。
+    const float u1 = random_float(state);
+    const float u2 = random_float(state);
+
+    const float phi = 2.0f * pi * u1;
+
+    // 反解 GGX 分布的累积分布函数，得到微表面法线的极角。
+    const float cos_theta = sqrtf(
+        (1.0f - u2) /
+        (1.0f + (alpha_squared - 1.0f) * u2)
+    );
+    const float sin_theta =
+        sqrtf(fmaxf(0.0f, 1.0f - cos_theta * cos_theta));
+
+    // 先在以表面法线为 Z 轴的局部坐标系里生成 H。
+    const vec3 local_h(
+        sin_theta * cosf(phi),
+        sin_theta * sinf(phi),
+        cos_theta
+    );
+
+    // 构造局部坐标系的切线和副切线，再把 H 转到世界坐标。
+    const vec3 reference =
+        (fabsf(n.z) < 0.999f)
+            ? vec3(0.0f, 0.0f, 1.0f)
+            : vec3(1.0f, 0.0f, 0.0f);
+
+    const vec3 tangent = unit_vector(cross(reference, n));
+    const vec3 bitangent = cross(n, tangent);
+
+    return unit_vector(
+        tangent * local_h.x +
+        bitangent * local_h.y +
+        n * local_h.z
+    );
+}
+
+// GGX 半程向量 H 的概率密度：p(H) = D(H) * (N·H)。
+__device__ inline float ggx_half_vector_pdf(
+    float n_dot_h,
+    float roughness
+) {
+    n_dot_h = fmaxf(n_dot_h, 0.0f);
+    return ggx_distribution(n_dot_h, roughness) * n_dot_h;
+}
+
+// 将将半程向量 H 的概率密度转换为反射方向 L 的概率密度。
+__device__ inline float ggx_reflection_pdf(
+    float n_dot_h,
+    float v_dot_h,
+    float roughness
+){
+    const float abs_v_dot_h = fabsf(v_dot_h);
+    if (abs_v_dot_h <= 1e-6f) {
+        return 0.0f;
+    }
+
+    // 反射方向变换的雅可比：|dH / dL| = 1 / (4 * |V·H|)。
+    return ggx_half_vector_pdf(n_dot_h, roughness) /
+           (4.0f * abs_v_dot_h);
 }
 
 // 将 sRGB 编码值转换为线性光照值。
@@ -147,6 +360,46 @@ __device__ inline float sample_image_channel(
 
     return top + ty * (bottom - top);
 }
+
+__device__ inline float sample_data_texture(
+    const unsigned char* pixels,
+    int width,
+    int height,
+    float u,
+    float v,
+    float fallback
+){
+    if (pixels == nullptr || width <= 0 || height <= 0) {
+        return fallback;
+    }
+
+    // 将 UV 限制在有效范围，并将 V 方向翻转以匹配图像行坐标。
+    u = fminf(fmaxf(u, 0.0f), 1.0f);
+    v = 1.0f - fminf(fmaxf(v, 0.0f), 1.0f);
+
+    const float x = u * (width - 1);
+    const float y = v * (height - 1);
+
+    const int x0 = static_cast<int>(floorf(x));
+    const int y0 = static_cast<int>(floorf(y));
+    const int x1 = (x0 + 1 < width) ? x0 + 1 : x0;
+    const int y1 = (y0 + 1 < height) ? y0 + 1 : y0;
+
+    const float tx = x - x0;
+    const float ty = y - y0;
+
+    // 数据贴图使用 R 通道，直接归一化到 [0, 1]。
+    const float c00 = pixels[(y0 * width + x0) * 4 + 0] / 255.0f;
+    const float c10 = pixels[(y0 * width + x1) * 4 + 0] / 255.0f;
+    const float c01 = pixels[(y1 * width + x0) * 4 + 0] / 255.0f;
+    const float c11 = pixels[(y1 * width + x1) * 4 + 0] / 255.0f;
+
+    const float top = c00 + tx * (c10 - c00);
+    const float bottom = c01 + tx * (c11 - c01);
+    return top + ty * (bottom - top);
+}
+
+
 
 // 统一入口
 __device__ inline bool scatter(const material& mat,
@@ -233,6 +486,133 @@ __device__ inline bool scatter(const material& mat,
             }
 
             scattered = ray(rec.p, direction);
+            return true;
+        }
+        case PBR:{
+            const float u = fminf(fmaxf(rec.uv.x,0.0f),1.0f);
+            const float v = fminf(fmaxf(rec.uv.y,0.0f),1.0f);
+            color base_color = mat.albedo;
+            if (mat.use_image_texture &&
+                mat.image_pixels != nullptr &&
+                mat.image_width > 0 &&
+                mat.image_height > 0) {
+                const float image_x = u * (mat.image_width - 1);
+                const float image_y = (1.0f - v) * (mat.image_height - 1);
+                const int x0 = static_cast<int>(floorf(image_x));
+                const int y0 = static_cast<int>(floorf(image_y));
+                const int x1 = (x0 + 1 < mat.image_width) ? x0 + 1 : x0;
+                const int y1 = (y0 + 1 < mat.image_height) ? y0 + 1 : y0;
+                const float tx = image_x - x0;
+                const float ty = image_y - y0;
+
+                base_color = color(
+                    sample_image_channel(
+                        mat.image_pixels, mat.image_width,
+                        x0, x1, y0, y1, tx, ty, 0
+                    ),
+                    sample_image_channel(
+                        mat.image_pixels, mat.image_width,
+                        x0, x1, y0, y1, tx, ty, 1
+                    ),
+                    sample_image_channel(
+                        mat.image_pixels, mat.image_width,
+                        x0, x1, y0, y1, tx, ty, 2
+                    )
+                );
+            }
+
+            // 数据图按线性数值读取；无贴图时使用 MTL 标量回退值。
+            const float metallic = fminf(
+                fmaxf(sample_data_texture(
+                    mat.metallic_pixels,
+                    mat.metallic_width,
+                    mat.metallic_height,
+                    u, v, mat.metallic
+                ), 0.0f),
+                1.0f
+            );
+
+            const float roughness = fminf(
+                fmaxf(sample_data_texture(
+                    mat.roughness_pixels,
+                    mat.roughness_width,
+                    mat.roughness_height,
+                    u, v, mat.roughness
+                ), 0.04f),
+                1.0f
+            );
+
+            const vec3 normal = unit_vector(rec.normal);
+            const vec3 view_direction = unit_vector(-r_in.direction);
+
+            // 用金属度在镜面采样和漫反射采样之间分配概率。
+            const float specular_probability =
+                0.04f * (1.0f - metallic) + metallic;
+
+            vec3 light_direction;
+
+            if (random_float(state) < specular_probability) {
+                // 先按 GGX 采样半程向量 H，再把入射方向反射成 L。
+                const vec3 half_vector =
+                    sample_ggx_half_vector(normal, roughness, state);
+
+                light_direction = unit_vector(
+                    reflect(-view_direction, half_vector)
+                );
+            } else {
+                // normal + 随机球面方向产生余弦加权的半球采样。
+                vec3 diffuse_direction =
+                    normal + random_unit_vector(state);
+
+                if (diffuse_direction.near_zero()) {
+                    diffuse_direction = normal;
+                }
+
+                light_direction = unit_vector(diffuse_direction);
+            }
+
+            const float n_dot_l = fmaxf(dot(normal, light_direction), 0.0f);
+
+            // 镜面采样可能把方向反射到表面以下；该样本没有贡献。
+            if (n_dot_l <= 0.0f) {
+                return false;
+            }
+
+            const vec3 half_sum = view_direction + light_direction;
+            if (half_sum.near_zero()) {
+                return false;
+            }
+
+            const vec3 half_vector = unit_vector(half_sum);
+            const float n_dot_h = fmaxf(dot(normal, half_vector), 0.0f);
+            const float v_dot_h = fmaxf(dot(view_direction, half_vector), 0.0f);
+
+            // 这是两种采样策略共同组成的总概率密度。
+            constexpr float pi = 3.1415926535897932385f;
+            const float specular_pdf =
+                ggx_reflection_pdf(n_dot_h, v_dot_h, roughness);
+            const float diffuse_pdf = n_dot_l / pi;
+
+            const float total_pdf =
+                specular_probability * specular_pdf +
+                (1.0f - specular_probability) * diffuse_pdf;
+
+            if (total_pdf <= 1e-8f) {
+                return false;
+            }
+
+            const color brdf = cook_torrance_brdf(
+                normal,
+                view_direction,
+                light_direction,
+                base_color,
+                metallic,
+                roughness
+            );
+
+            // 蒙特卡洛路径权重：BRDF × cos(theta) / PDF。
+            attenuation = brdf * (n_dot_l / total_pdf);
+            scattered = ray(rec.p, light_direction);
             return true;
         }
     }

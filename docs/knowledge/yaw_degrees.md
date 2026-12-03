@@ -49,7 +49,7 @@ $$
 
 也就是说，原来朝 Z 轴的“上方”被转到了 Y 轴方向。
 
-接着绕 **Y 轴**旋转角度 $\beta=\text{yaw\_degrees}$。Y 坐标不变；X、Z 坐标在 XZ 平面中旋转：
+接着绕 **Y 轴**旋转角度 $\beta=\text{yaw_degrees}$。Y 坐标不变；X、Z 坐标在 XZ 平面中旋转：
 
 $$
 \begin{aligned}
