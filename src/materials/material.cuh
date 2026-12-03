@@ -13,6 +13,7 @@ enum MaterialType{
 struct material{
     MaterialType type;
     color albedo;
+    color emission;         // 材质表面向外发出的辐射亮度；黑色表示不发光
     float fuzz;
     float ir;
     float metallic;         // 金属度：0 表示非金属，1 表示金属
@@ -38,6 +39,7 @@ struct material{
     __host__ __device__ material()
         : type(LAMBERTIAN), 
         albedo(1.0f, 1.0f, 1.0f),
+        emission(0.0f,0.0f,0.0f),
         fuzz(0.0f),
         ir(1.0f),
         metallic(0.0f),
@@ -116,6 +118,15 @@ inline material make_pbr_material(const color& base_color){
     material m;
     m.type = PBR;
     m.albedo = base_color;
+    return m;
+}
+
+inline material make_emissive_lambertian(
+    const color& albedo,
+    const color& emitted_radiance
+){
+    material m = make_lambertian(albedo);
+    m.emission = emitted_radiance;
     return m;
 }
 

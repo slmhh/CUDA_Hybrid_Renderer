@@ -546,6 +546,17 @@ int main() {
         make_lambertian(color(0.22f, 0.65f, 0.30f))
     );
 
+    // 放在模型上方的测试光源。
+    // 黑色 albedo 表示它不反射其他光；emission 才是它主动发出的光。
+    scene.add_sphere(
+        point3(0.0f, 3.0f, 0.0f),
+        0.6f,
+        make_emissive_lambertian(
+            color(0.0f, 0.0f, 0.0f),
+            color(4.0f, 4.0f, 4.0f)
+        )
+    );
+
     // CPU 端从索引和顶点位置计算每个三角形的 AABB，再构建 BVH。
     if(!scene.build_acceleration(scene_mesh.vertices.data())){
         std::fprintf(stderr,"构建BVH失败\n");

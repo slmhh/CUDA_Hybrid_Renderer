@@ -92,6 +92,7 @@ struct camera{
     __device__ color ray_color(const ray& r_in, const hittable_list& world,int depth, curandState* state){
         ray r = r_in;
         color accumulated(1.0,1.0,1.0);
+        color radiance(0.0f,0.0f,0.0f);
     
         for(int d = 0;d < depth;d++){
             hit_record rec;
@@ -99,13 +100,15 @@ struct camera{
                 vec3 unit_direction = unit_vector(r.direction);
                 float a = 0.5f * (unit_direction.y + 1.0f);
                 color sky = (1.0f - a) * color(1.0f, 1.0f, 1.0f) + a * color(0.5f, 0.7f, 1.0f);
-                return accumulated * sky;
+                return radiance + accumulated * sky;
             }
 
             ray scattered;
             color attenuation;
-            if (!scatter(world.materials[rec.material_index], r, rec, attenuation, scattered, state)) {
-                return color(0.0f, 0.0f, 0.0f);
+            const material& hit_material = world.materials[rec.material_index];
+            radiance += accumulated * hit_material.emission;
+            if (!scatter(hit_material, r, rec, attenuation, scattered, state)) {
+                return radiance;
             }
             accumulated = accumulated * attenuation;
             r = scattered;
@@ -114,12 +117,12 @@ struct camera{
             float p = fmaxf(accumulated.x,fmaxf(accumulated.y,accumulated.z));
             if(d > 10 && p < 0.05f){ // 前10次不执行，避免噪点出现过早
                 if(random_float(state) > p){
-                    return color(0.0f, 0.0f, 0.0f);
+                    return radiance;
                 }
                 accumulated = accumulated / p;
             }
         }
-        return color(0.0f, 0.0f, 0.0f);
+        return radiance;
     }
 };
 
