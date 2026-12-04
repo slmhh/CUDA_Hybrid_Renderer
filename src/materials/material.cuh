@@ -321,6 +321,45 @@ __device__ inline float ggx_reflection_pdf(
            (4.0f * abs_v_dot_h);
 }
 
+__device__ inline float pbr_mixture_pdf(
+    const vec3& normal,
+    const vec3& view_direction,
+    const vec3& light_direction,
+    float metallic,
+    float roughness
+) {
+    const vec3 n = unit_vector(normal);
+    const vec3 v = unit_vector(view_direction);
+    const vec3 l = unit_vector(light_direction);
+
+    const float n_dot_v = fmaxf(dot(n, v), 0.0f);
+    const float n_dot_l = fmaxf(dot(n, l), 0.0f);
+    if (n_dot_v <= 0.0f || n_dot_l <= 0.0f) {
+        return 0.0f;
+    }
+
+    const vec3 half_sum = v + l;
+    if (half_sum.near_zero()) {
+        return 0.0f;
+    }
+
+    const vec3 h = unit_vector(half_sum);
+    const float n_dot_h = fmaxf(dot(n, h), 0.0f);
+    const float v_dot_h = fmaxf(dot(v, h), 0.0f);
+
+    metallic = fminf(fmaxf(metallic, 0.0f), 1.0f);
+
+    const float specular_probability =
+        0.04f * (1.0f - metallic) + metallic;
+
+    const float specular_pdf =
+        ggx_reflection_pdf(n_dot_h, v_dot_h, roughness);
+    const float diffuse_pdf = n_dot_l / pi;
+
+    return specular_probability * specular_pdf +
+           (1.0f - specular_probability) * diffuse_pdf;
+}
+
 // 将 sRGB 编码值转换为线性光照值。
 __device__ inline float srgb_to_liner(float c){
     if(c <= 0.04045f){
@@ -410,6 +449,70 @@ __device__ inline float sample_data_texture(
     return top + ty * (bottom - top);
 }
 
+// 读取命中点处的 PBR 参数，并对贴图值进行双线性采样。
+__device__ inline void get_pbr_surface_parameters(
+    const material& mat,
+    const hit_record& rec,
+    color& base_color,
+    float& metallic,
+    float& roughness
+) {
+    const float u = fminf(fmaxf(rec.uv.x, 0.0f), 1.0f);
+    const float v = fminf(fmaxf(rec.uv.y, 0.0f), 1.0f);
+
+    base_color = mat.albedo;
+    if (mat.use_image_texture &&
+        mat.image_pixels != nullptr &&
+        mat.image_width > 0 &&
+        mat.image_height > 0) {
+        const float image_x = u * (mat.image_width - 1);
+        const float image_y = (1.0f - v) * (mat.image_height - 1);
+
+        const int x0 = static_cast<int>(floorf(image_x));
+        const int y0 = static_cast<int>(floorf(image_y));
+        const int x1 = (x0 + 1 < mat.image_width) ? x0 + 1 : x0;
+        const int y1 = (y0 + 1 < mat.image_height) ? y0 + 1 : y0;
+
+        const float tx = image_x - x0;
+        const float ty = image_y - y0;
+
+        base_color = color(
+            sample_image_channel(
+                mat.image_pixels, mat.image_width,
+                x0, x1, y0, y1, tx, ty, 0
+            ),
+            sample_image_channel(
+                mat.image_pixels, mat.image_width,
+                x0, x1, y0, y1, tx, ty, 1
+            ),
+            sample_image_channel(
+                mat.image_pixels, mat.image_width,
+                x0, x1, y0, y1, tx, ty, 2
+            )
+        );
+    }
+
+    metallic = fminf(
+        fmaxf(sample_data_texture(
+            mat.metallic_pixels,
+            mat.metallic_width,
+            mat.metallic_height,
+            u, v, mat.metallic
+        ), 0.0f),
+        1.0f
+    );
+
+    roughness = fminf(
+        fmaxf(sample_data_texture(
+            mat.roughness_pixels,
+            mat.roughness_width,
+            mat.roughness_height,
+            u, v, mat.roughness
+        ), 0.04f),
+        1.0f
+    );
+}
+
 
 
 // 统一入口
@@ -418,7 +521,9 @@ __device__ inline bool scatter(const material& mat,
                                 const hit_record& rec,
                                 color& attenuation,
                                 ray& scattered,
+                                float& scattering_pdf,
                                 curandState* state){
+    scattering_pdf = 0.0f;
     switch(mat.type){
         case LAMBERTIAN:{
             vec3 scatter_direction = rec.normal + random_unit_vector(state);
@@ -427,6 +532,11 @@ __device__ inline bool scatter(const material& mat,
                 scatter_direction = rec.normal;
             }
             scattered = ray(rec.p, scatter_direction);
+
+            const vec3 outgoing = unit_vector(scattered.direction);
+            const float n_dot_l = fmaxf(dot(unit_vector(rec.normal), outgoing), 0.0f);
+
+            scattering_pdf = n_dot_l / pi;
             
             color surface_color = mat.albedo;
             if(mat.use_image_texture){
@@ -500,57 +610,16 @@ __device__ inline bool scatter(const material& mat,
             return true;
         }
         case PBR:{
-            const float u = fminf(fmaxf(rec.uv.x,0.0f),1.0f);
-            const float v = fminf(fmaxf(rec.uv.y,0.0f),1.0f);
-            color base_color = mat.albedo;
-            if (mat.use_image_texture &&
-                mat.image_pixels != nullptr &&
-                mat.image_width > 0 &&
-                mat.image_height > 0) {
-                const float image_x = u * (mat.image_width - 1);
-                const float image_y = (1.0f - v) * (mat.image_height - 1);
-                const int x0 = static_cast<int>(floorf(image_x));
-                const int y0 = static_cast<int>(floorf(image_y));
-                const int x1 = (x0 + 1 < mat.image_width) ? x0 + 1 : x0;
-                const int y1 = (y0 + 1 < mat.image_height) ? y0 + 1 : y0;
-                const float tx = image_x - x0;
-                const float ty = image_y - y0;
+            color base_color;
+            float metallic;
+            float roughness;
 
-                base_color = color(
-                    sample_image_channel(
-                        mat.image_pixels, mat.image_width,
-                        x0, x1, y0, y1, tx, ty, 0
-                    ),
-                    sample_image_channel(
-                        mat.image_pixels, mat.image_width,
-                        x0, x1, y0, y1, tx, ty, 1
-                    ),
-                    sample_image_channel(
-                        mat.image_pixels, mat.image_width,
-                        x0, x1, y0, y1, tx, ty, 2
-                    )
-                );
-            }
-
-            // 数据图按线性数值读取；无贴图时使用 MTL 标量回退值。
-            const float metallic = fminf(
-                fmaxf(sample_data_texture(
-                    mat.metallic_pixels,
-                    mat.metallic_width,
-                    mat.metallic_height,
-                    u, v, mat.metallic
-                ), 0.0f),
-                1.0f
-            );
-
-            const float roughness = fminf(
-                fmaxf(sample_data_texture(
-                    mat.roughness_pixels,
-                    mat.roughness_width,
-                    mat.roughness_height,
-                    u, v, mat.roughness
-                ), 0.04f),
-                1.0f
+            get_pbr_surface_parameters(
+                mat,
+                rec,
+                base_color,
+                metallic,
+                roughness
             );
 
             const vec3 normal = unit_vector(rec.normal);
@@ -594,23 +663,19 @@ __device__ inline bool scatter(const material& mat,
                 return false;
             }
 
-            const vec3 half_vector = unit_vector(half_sum);
-            const float n_dot_h = fmaxf(dot(normal, half_vector), 0.0f);
-            const float v_dot_h = fmaxf(dot(view_direction, half_vector), 0.0f);
-
-            // 这是两种采样策略共同组成的总概率密度。
-            constexpr float pi = 3.1415926535897932385f;
-            const float specular_pdf =
-                ggx_reflection_pdf(n_dot_h, v_dot_h, roughness);
-            const float diffuse_pdf = n_dot_l / pi;
-
-            const float total_pdf =
-                specular_probability * specular_pdf +
-                (1.0f - specular_probability) * diffuse_pdf;
+            const float total_pdf = pbr_mixture_pdf(
+                normal,
+                view_direction,
+                light_direction,
+                metallic,
+                roughness
+            );
 
             if (total_pdf <= 1e-8f) {
                 return false;
             }
+
+            scattering_pdf = total_pdf;
 
             const color brdf = cook_torrance_brdf(
                 normal,

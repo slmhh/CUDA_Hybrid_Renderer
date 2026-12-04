@@ -20,6 +20,7 @@ __global__ void render_mesh(
     float3* __restrict__ output,
     camera cam,
     hittable_list world,
+    sphere_light area_light,
     unsigned long long seed
 ) {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
@@ -39,6 +40,7 @@ __global__ void render_mesh(
         pixel_color += cam.ray_color(
             camera_ray,
             world,
+            area_light,
             cam.max_depth,
             &random_state
         );
@@ -547,13 +549,18 @@ int main() {
     );
 
     // 放在模型上方的测试光源。
-    // 黑色 albedo 表示它不反射其他光；emission 才是它主动发出的光。
-    scene.add_sphere(
+    const sphere_light area_light(
         point3(0.0f, 3.0f, 0.0f),
         0.6f,
+        color(4.0f, 4.0f, 4.0f)
+    );
+
+    scene.add_sphere(
+        area_light.center,
+        area_light.radius,
         make_emissive_lambertian(
             color(0.0f, 0.0f, 0.0f),
-            color(4.0f, 4.0f, 4.0f)
+            area_light.emission
         )
     );
 
@@ -606,7 +613,13 @@ int main() {
         (height + block_size - 1) / block_size
     );
 
-    render_mesh<<<grid, block>>>(device_output, cam, world, 2026ULL);
+    render_mesh<<<grid, block>>>(
+        device_output,
+        cam,
+        world,
+        area_light,
+        2026ULL
+    );
     cudaError_t error = cudaGetLastError();
     if (error != cudaSuccess) {
         std::fprintf(stderr, "CUDA launch error: %s\n", cudaGetErrorString(error));

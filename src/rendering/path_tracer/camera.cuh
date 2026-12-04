@@ -3,7 +3,9 @@
 
 #include"../../gpu/cuda/useful.cuh"
 #include"../../geometry/hittable_list.cuh"
+#include"light.cuh"
 #include<iostream>
+
 
 struct camera{
     float aspect_ratio     = 16.0 / 9.0;   // 图片长宽比
@@ -89,11 +91,21 @@ struct camera{
         return camera_center + (p.x * defocus_disk_u) + (p.y * defocus_disk_v);
     }
     
-    __device__ color ray_color(const ray& r_in, const hittable_list& world,int depth, curandState* state){
+    __device__ color ray_color(
+        const ray& r_in, 
+        const hittable_list& world,
+        const sphere_light& area_light,
+        int depth, 
+        curandState* state
+    ){
         ray r = r_in;
         color accumulated(1.0,1.0,1.0);
         color radiance(0.0f,0.0f,0.0f);
-    
+        
+        point3 previous_scattering_point(0.0f, 0.0f, 0.0f);
+        float previous_scattering_pdf = 0.0f;
+        bool previous_bounce_was_pbr = false;
+
         for(int d = 0;d < depth;d++){
             hit_record rec;
             if(!hit(world,r,interval(eps,infinity),rec)){
@@ -106,10 +118,128 @@ struct camera{
             ray scattered;
             color attenuation;
             const material& hit_material = world.materials[rec.material_index];
-            radiance += accumulated * hit_material.emission;
-            if (!scatter(hit_material, r, rec, attenuation, scattered, state)) {
+            
+            float emission_weight = 1.0f;
+
+            // 若上一跳来自 PBR，使用 MIS 降低“BRDF 命中光源”这条路径的权重。
+            if (d > 0 &&
+                previous_bounce_was_pbr &&
+                hit_material.emission.length_squared() > 0.0f) {
+                const float light_pdf = sphere_area_light_pdf(
+                    area_light,
+                    previous_scattering_point,
+                    rec.p
+                );
+
+                const float bsdf_pdf = previous_scattering_pdf;
+                const float bsdf_pdf_squared = bsdf_pdf * bsdf_pdf;
+                const float light_pdf_squared = light_pdf * light_pdf;
+                const float weight_sum = bsdf_pdf_squared + light_pdf_squared;
+
+                if (weight_sum > 1e-12f) {
+                    emission_weight = bsdf_pdf_squared / weight_sum;
+                }
+            }
+
+            radiance += accumulated * hit_material.emission * emission_weight;
+            
+            if (hit_material.type == PBR) {
+            color base_color;
+            float metallic;
+            float roughness;
+
+            get_pbr_surface_parameters(
+                hit_material,
+                rec,
+                base_color,
+                metallic,
+                roughness
+            );
+
+            const vec3 normal = unit_vector(rec.normal);
+            const vec3 view_direction = unit_vector(-r.direction);
+            const light_sample sampled_light =
+                sample_sphere_area_light(area_light, rec.p, state);
+
+            if (sampled_light.valid &&
+                sampled_light.distance > 2.0f * eps) {
+                const float n_dot_l =
+                    fmaxf(dot(normal, sampled_light.direction), 0.0f);
+
+                if (n_dot_l > 0.0f) {
+                    // 从表面稍微移开起点，避免阴影光线立即命中当前表面。
+                    const ray shadow_ray(
+                        rec.p + eps * normal,
+                        sampled_light.direction
+                    );
+
+                    hit_record blocker;
+                    const bool occluded = hit(
+                        world,
+                        shadow_ray,
+                        interval(eps, sampled_light.distance - eps),
+                        blocker
+                    );
+
+                    if (!occluded && sampled_light.pdf_solid_angle > 1e-8f) {
+                        const color brdf = cook_torrance_brdf(
+                            normal,
+                            view_direction,
+                            sampled_light.direction,
+                            base_color,
+                            metallic,
+                            roughness
+                        );
+
+                        const float bsdf_pdf = pbr_mixture_pdf(
+                            normal,
+                            view_direction,
+                            sampled_light.direction,
+                            metallic,
+                            roughness
+                        );
+
+                        const float light_pdf_squared =
+                            sampled_light.pdf_solid_angle *
+                            sampled_light.pdf_solid_angle;
+                        const float bsdf_pdf_squared = bsdf_pdf * bsdf_pdf;
+                        const float weight_sum =
+                            light_pdf_squared + bsdf_pdf_squared;
+
+                        const float light_weight =
+                            weight_sum > 1e-12f
+                                ? light_pdf_squared / weight_sum
+                                : 1.0f;
+
+                        const color direct_light =
+                            sampled_light.radiance *
+                            brdf *
+                            (n_dot_l * light_weight /
+                            sampled_light.pdf_solid_angle);
+
+                        radiance += accumulated * direct_light;
+                    }
+                }
+            }
+        }
+
+            float scattering_pdf = 0.0f;
+            if (!scatter(
+                    hit_material,
+                    r,
+                    rec,
+                    attenuation,
+                    scattered,
+                    scattering_pdf,
+                    state
+                )) {
                 return radiance;
             }
+
+            previous_scattering_point = rec.p;
+            previous_scattering_pdf = scattering_pdf;
+            previous_bounce_was_pbr = (hit_material.type == PBR);
+
             accumulated = accumulated * attenuation;
             r = scattered;
 
