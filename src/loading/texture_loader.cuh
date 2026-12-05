@@ -6,12 +6,23 @@
 #include<cuda_runtime.h>
 #include<cstddef>
 #include<string>
+#include<memory>
 
 struct texture_channel_stats{
     unsigned int min_value = 255;
     unsigned int max_value = 0;
     double average = 0.0;
 };
+
+struct cuda_device_free{
+    void operator()(unsigned char* pixels) const {
+        if(pixels != nullptr){
+            cudaFree(pixels);
+        }
+    }
+};
+
+using cuda_device_buff = std::unique_ptr<unsigned char,cuda_device_free>;
 
 inline bool load_and_upload_rgba_texture(
     const std::string& path,

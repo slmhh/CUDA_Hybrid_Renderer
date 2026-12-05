@@ -18,17 +18,18 @@
 #include <vector>
 
 int main() {
+    const auto start_time = std::chrono::steady_clock::now();
     // 加载图片
     int texture_width = 0;
     int texture_height = 0;
     int source_channels = 0;
-    unsigned char* device_texture_pixels = nullptr;
+    unsigned char* loaded_texture_pixels = nullptr;
     texture_channel_stats test_texture_stats;
     std::string texture_error;
 
     if(!load_and_upload_rgba_texture(
             "../../assets/textures/nailoong.png",
-            device_texture_pixels,
+            loaded_texture_pixels,
             texture_width,
             texture_height,
             source_channels,
@@ -38,6 +39,9 @@ int main() {
         std::fprintf(stderr, "加载图片失败: %s\n", texture_error.c_str());
         return 1;
     }
+
+    
+    cuda_device_buff device_texture_pixels(loaded_texture_pixels);
 
     std::printf(
         "成功加载图片: %d x %d, 通道数: %d\n",
@@ -67,14 +71,12 @@ int main() {
 
     if (!obj_loaded) {
         std::fprintf(stderr, "OBJ load failed: %s\n", obj_error.c_str());
-        cudaFree(device_texture_pixels);
         return 1;
     }
 
     auto& obj_attrib = imported_obj.attrib;
     if (obj_attrib.vertices.size() < 3) {
         std::fprintf(stderr, "OBJ contains no vertex positions.\n");
-        cudaFree(device_texture_pixels);
         return 1;
     }
 
@@ -110,7 +112,6 @@ int main() {
         )) {
         std::fprintf(stderr, "OBJ conversion failed: %s\n",
                     conversion_error.c_str());
-        cudaFree(device_texture_pixels);
         return 1;
     }
 
@@ -124,8 +125,6 @@ int main() {
         imported_mesh.vertices.size(),
         imported_mesh.triangle_count()
     );
-
-    const auto start_time = std::chrono::steady_clock::now();
 
     // 场景主体使用导入的 OBJ 网格；地面继续作为两个三角形追加。
     mesh scene_mesh = imported_mesh;
@@ -157,7 +156,6 @@ int main() {
 
     if (!scene_mesh.valid()) {
         std::fprintf(stderr, "Scene mesh indices are invalid.\n");
-        cudaFree(device_texture_pixels);
         return 1;
     }
 
@@ -177,7 +175,6 @@ int main() {
             "OBJ material texture loading failed: %s\n",
             texture_load_error.c_str()
         );
-        cudaFree(device_texture_pixels);
         return 1;
     }
 
@@ -190,7 +187,7 @@ int main() {
 
     const int floor_material = scene.add_material(
         make_image_lambertian(
-            device_texture_pixels,
+            device_texture_pixels.get(),
             texture_width,
             texture_height
         )
@@ -210,7 +207,6 @@ int main() {
             material_error
         )) {
         std::fprintf(stderr, "OBJ material conversion failed: %s\n",material_error.c_str());
-        cudaFree(device_texture_pixels);
         return 1;
     }
 
@@ -242,7 +238,6 @@ int main() {
 
     if (!scene.add_mesh(scene_mesh, triangle_material_indices)) {
         std::fprintf(stderr, "创建mesh到屏幕失败.\n");
-        cudaFree(device_texture_pixels);
         return 1;
     }
 
@@ -284,7 +279,6 @@ int main() {
     // CPU 端从索引和顶点位置计算每个三角形的 AABB，再构建 BVH。
     if(!scene.build_acceleration(scene_mesh.vertices.data())){
         std::fprintf(stderr,"构建BVH失败\n");
-        cudaFree(device_texture_pixels);
         return 1;
     }
 
@@ -293,7 +287,6 @@ int main() {
     std::string upload_error;
     if(!gpu_scene.upload(scene,scene_mesh,upload_error)){
         std::fprintf(stderr,"GPU scene上传失败: %s\n",upload_error.c_str());
-        cudaFree(device_texture_pixels);
         return 1;
     }
     hittable_list world = gpu_scene.view;
@@ -328,7 +321,6 @@ int main() {
             render_error
         )) {
         std::fprintf(stderr, "Rendering failed: %s\n", render_error.c_str());
-        cudaFree(device_texture_pixels);
         return 1;
     }
 
@@ -336,11 +328,8 @@ int main() {
 
     if (!write_ppm(output_path, host_output, width, height)) {
         std::fprintf(stderr, "Could not write PPM file: %s\n",output_path.c_str());
-        cudaFree(device_texture_pixels);
         return 1;
     }
-
-    cudaFree(device_texture_pixels);
 
     const auto end_time = std::chrono::steady_clock::now();
     const double total_seconds = std::chrono::duration<double>(end_time - start_time).count();
