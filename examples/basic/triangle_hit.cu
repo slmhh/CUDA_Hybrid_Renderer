@@ -193,7 +193,7 @@ int main() {
     const float z = -8.0f;
 
     // 每个网格顶点只存一次；相邻方格通过索引共享边界顶点。
-    mesh_data.vertices.reserve(static_cast<std::size_t>(rows + 1) * (columns + 1));
+    mesh_data.vertices.reserve(static_cast<size_t>(rows + 1) * (columns + 1));
     for (int row = 0; row <= rows; ++row) {
         for (int col = 0; col <= columns; ++col) {
             const float x = -3.5f + col * cell_width;
@@ -207,7 +207,7 @@ int main() {
         return row * (columns + 1) + col;
     };
 
-    mesh_data.indices.reserve(static_cast<std::size_t>(target_primitive_count) * 3);
+    mesh_data.indices.reserve(static_cast<size_t>(target_primitive_count) * 3);
     for (int row = 0; row < rows; ++row) {
         for (int col = 0; col < columns; ++col) {
             if (static_cast<int>(mesh_data.indices.size() / 3) >= target_primitive_count) {
@@ -243,8 +243,8 @@ int main() {
     // shape 中的三角形只保存顶点索引，不复制顶点位置。
     std::vector<shape> host_objects;
     host_objects.reserve(mesh_data.triangle_count());
-    for (std::size_t i = 0; i < mesh_data.triangle_count(); ++i) {
-        const std::size_t offset = i * 3;
+    for (size_t i = 0; i < mesh_data.triangle_count(); ++i) {
+        const size_t offset = i * 3;
         host_objects.push_back(
             make_triangle(
                 mesh_data.indices[offset],

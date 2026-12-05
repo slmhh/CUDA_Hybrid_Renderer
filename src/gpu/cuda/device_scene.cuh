@@ -5,6 +5,7 @@
 #include "../../scene/scene_builder.cuh"
 #include "../../geometry/mesh.cuh"
 #include <string>
+#include <cstddef>
 
 class device_scene{
 public:

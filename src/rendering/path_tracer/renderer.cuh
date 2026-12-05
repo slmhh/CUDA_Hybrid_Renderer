@@ -4,6 +4,12 @@
 #include"camera.cuh"
 #include"../../geometry/hittable_list.cuh"
 
+#include <cuda_runtime.h>
+#include <curand_kernel.h>
+#include <cstddef>
+#include <string>
+#include <vector>
+
 __global__ void render_mesh(
     float3* __restrict__ output,
     camera cam,
@@ -64,8 +70,8 @@ inline bool render_path_trace(
 
     const int width = cam.image_width;
     const int height = cam.image_height;
-    const std::size_t pixel_count = static_cast<std::size_t>(width) * height;
-    const std::size_t image_bytes = pixel_count * sizeof(float3);
+    const size_t pixel_count = static_cast<size_t>(width) * height;
+    const size_t image_bytes = pixel_count * sizeof(float3);
 
     host_output.resize(pixel_count);
 
@@ -111,7 +117,7 @@ inline bool render_path_trace(
         error_message = std::string("CUDA rendering failed: ") + cudaGetErrorString(error);
         return false;
     }
-    
+
     cudaFree(device_output);
     error_message.clear();
     return true;

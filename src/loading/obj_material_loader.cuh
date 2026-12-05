@@ -23,7 +23,7 @@ struct obj_material_texture_set {
     std::vector<gpu_texture_image> roughness;
     std::vector<gpu_texture_image> metallic;
 
-    explicit obj_material_texture_set(std::size_t material_count)
+    explicit obj_material_texture_set(size_t material_count)
         : base_color(material_count),
           roughness(material_count),
           metallic(material_count) {}
@@ -62,7 +62,7 @@ inline bool load_obj_material_textures(
     obj_material_texture_set& output,
     std::string& error_message
 ) {
-    const std::size_t count = obj_materials.size();
+    const size_t count = obj_materials.size();
 
     if (output.base_color.size() != count ||
         output.roughness.size() != count ||
@@ -117,7 +117,7 @@ inline bool load_obj_material_textures(
         return true;
     };
 
-    for (std::size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; ++i) {
         if (!load_texture(
                 obj_materials[i].diffuse_texname,
                 output.base_color[i],
@@ -128,7 +128,7 @@ inline bool load_obj_material_textures(
         }
     }
 
-    for (std::size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; ++i) {
         const tinyobj::material_t& material = obj_materials[i];
 
         // 兼容 roughness 贴图的新字段和旧式高光贴图字段。
@@ -178,7 +178,7 @@ inline bool convert_obj_materials(
     std::vector<material>& output,
     std::string& error_message
 ) {
-    const std::size_t count = obj_materials.size();
+    const size_t count = obj_materials.size();
 
     // 每种贴图的指针、宽度和高度都必须与 OBJ 材质数量对应。
     if(textures.base_color.size() != count ||
@@ -191,7 +191,7 @@ inline bool convert_obj_materials(
     output.clear();
     output.reserve(count);
 
-    for (std::size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; ++i) {
         const tinyobj::material_t& source = obj_materials[i];
 
         const color diffuse_color(

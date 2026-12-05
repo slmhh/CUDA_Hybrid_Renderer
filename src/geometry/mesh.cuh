@@ -15,7 +15,7 @@ struct mesh{
         }
 
         for(int index : indices){
-            if(index < 0 || static_cast<std::size_t>(index) >= vertices.size()){
+            if(index < 0 || static_cast<size_t>(index) >= vertices.size()){
                 return false;
             }
         }
@@ -24,6 +24,28 @@ struct mesh{
 
     size_t triangle_count() const {
         return indices.size() / 3;
+    }
+
+    void append_quad(
+        const vertex& v0,
+        const vertex& v1,
+        const vertex& v2,
+        const vertex& v3
+    ) {
+        const int first_vertex = static_cast<int>(vertices.size());
+
+        vertices.push_back(v0);
+        vertices.push_back(v1);
+        vertices.push_back(v2);
+        vertices.push_back(v3);
+
+        indices.push_back(first_vertex);
+        indices.push_back(first_vertex + 1);
+        indices.push_back(first_vertex + 2);
+
+        indices.push_back(first_vertex);
+        indices.push_back(first_vertex + 2);
+        indices.push_back(first_vertex + 3);
     }
 
     // 根据网格三角形计算面积加权的顶点法线,调用前必须保证 valid() 为 true。

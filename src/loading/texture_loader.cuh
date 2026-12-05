@@ -54,11 +54,11 @@ inline bool load_and_upload_rgba_texture(
         return false;
     }
 
-    const std::size_t pixel_count = static_cast<std::size_t>(width) * height;
-    const std::size_t image_bytes = pixel_count * 4;
+    const size_t pixel_count = static_cast<size_t>(width) * height;
+    const size_t image_bytes = pixel_count * 4;
 
     double red_sum = 0.0;
-    for(std::size_t pixel = 0;pixel < pixel_count;pixel++){
+    for(size_t pixel = 0;pixel < pixel_count;pixel++){
         const unsigned int red = host_pixels[pixel * 4];
         if(red < red_stats.min_value){
             red_stats.min_value = red;

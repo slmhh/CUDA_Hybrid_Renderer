@@ -154,8 +154,8 @@ inline bool convert_obj_corner(
         return false;
     }
 
-    const std::size_t p =
-        static_cast<std::size_t>(obj_index.vertex_index) * 3;
+    const size_t p =
+        static_cast<size_t>(obj_index.vertex_index) * 3;
 
     if (p + 2 >= attrib.vertices.size()) {
         error_message = "OBJ的位置下标超出范围";
@@ -180,8 +180,8 @@ inline bool convert_obj_corner(
 
     // UV 使用独立索引；OBJ 缺少 UV 时，vertex 默认值保持为 (0, 0)
     if (obj_index.texcoord_index >= 0) {
-        const std::size_t t =
-            static_cast<std::size_t>(obj_index.texcoord_index) * 2;
+        const size_t t =
+            static_cast<size_t>(obj_index.texcoord_index) * 2;
 
         if (t + 1 >= attrib.texcoords.size()) {
             error_message = "OBJ UV index is out of range.";
@@ -196,8 +196,8 @@ inline bool convert_obj_corner(
 
     // 法线同样使用独立索引，只旋转方向，不做位置的平移和缩放
     if (obj_index.normal_index >= 0) {
-        const std::size_t n =
-            static_cast<std::size_t>(obj_index.normal_index) * 3;
+        const size_t n =
+            static_cast<size_t>(obj_index.normal_index) * 3;
 
         if (n + 2 >= attrib.normals.size()) {
             error_message = "OBJ normal index is out of range.";
@@ -260,8 +260,8 @@ inline bool convert_obj_mesh(
         }
 
         // tinyobjloader 已把多边形三角化；每 3 个索引就是一个三角形。
-        for (std::size_t i = 0; i < obj_indices.size(); i += 3) {
-            const std::size_t face_index = i / 3;
+        for (size_t i = 0; i < obj_indices.size(); i += 3) {
+            const size_t face_index = i / 3;
 
             // 记录这个三角形在 OBJ/MTL 中使用的材质编号。
             const int material_id =

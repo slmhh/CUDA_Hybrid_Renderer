@@ -5,6 +5,7 @@
 #include<cstdio>
 #include<string>
 #include<vector>
+#include<cstddef>
 
 inline bool write_ppm(
     const std::string& output_path,

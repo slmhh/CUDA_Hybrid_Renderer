@@ -87,8 +87,8 @@ int main() {
         source_channels
     );
 
-    const std::size_t texture_bytes =
-    static_cast<std::size_t>(texture_width) * texture_height * 4;
+    const size_t texture_bytes =
+    static_cast<size_t>(texture_width) * texture_height * 4;
 
     unsigned char* device_texture_pixels = nullptr;
 
@@ -148,7 +148,7 @@ int main() {
         return 1;
     }
 
-    std::size_t obj_triangle_count = 0;
+    size_t obj_triangle_count = 0;
     for (const tinyobj::shape_t& obj_shape : obj_shapes) {
         obj_triangle_count += obj_shape.mesh.indices.size() / 3;
     }
@@ -177,8 +177,8 @@ int main() {
         }
 
         // LoadObj 已要求三角化，因此每 3 个索引对应一个三角形。
-        for (std::size_t i = 0; i < obj_indices.size(); i += 3) {
-            const std::size_t face_index = i / 3;
+        for (size_t i = 0; i < obj_indices.size(); i += 3) {
+            const size_t face_index = i / 3;
             const int material_id =
                 (face_index < obj_shape.mesh.material_ids.size())
                     ? obj_shape.mesh.material_ids[face_index]
@@ -197,8 +197,8 @@ int main() {
                     return 1;
                 }
 
-                const std::size_t p =
-                    static_cast<std::size_t>(obj_index.vertex_index) * 3;
+                const size_t p =
+                    static_cast<size_t>(obj_index.vertex_index) * 3;
 
                 if (p + 2 >= obj_attrib.vertices.size()) {
                     std::fprintf(stderr, "OBJ position index is out of range.\n");
@@ -214,8 +214,8 @@ int main() {
 
                 // OBJ 的 UV 使用独立索引；缺少 UV 时保留默认值 (0, 0)。
                 if (obj_index.texcoord_index >= 0) {
-                    const std::size_t t =
-                        static_cast<std::size_t>(obj_index.texcoord_index) * 2;
+                    const size_t t =
+                        static_cast<size_t>(obj_index.texcoord_index) * 2;
 
                     if (t + 1 >= obj_attrib.texcoords.size()) {
                         std::fprintf(stderr, "OBJ UV index is out of range.\n");
@@ -231,8 +231,8 @@ int main() {
 
                 // OBJ 法线使用独立索引；缺失的法线之后用面法线补齐。
                 if (obj_index.normal_index >= 0) {
-                    const std::size_t n =
-                        static_cast<std::size_t>(obj_index.normal_index) * 3;
+                    const size_t n =
+                        static_cast<size_t>(obj_index.normal_index) * 3;
 
                     if (n + 2 >= obj_attrib.normals.size()) {
                         std::fprintf(stderr, "OBJ normal index is out of range.\n");
@@ -288,7 +288,7 @@ int main() {
 
     // 场景主体使用导入的 OBJ 网格；地面继续作为两个三角形追加。
     mesh scene_mesh = imported_mesh;
-    const std::size_t imported_triangle_count = scene_mesh.triangle_count();
+    const size_t imported_triangle_count = scene_mesh.triangle_count();
 
     // 地面顶点放在 OBJ 顶点之后，避免覆盖 OBJ 的位置、UV 和法线。
     const int floor_vertex_start = static_cast<int>(scene_mesh.vertices.size());
@@ -335,7 +335,7 @@ int main() {
         }
     };
 
-    for (std::size_t i = 0; i < obj_materials.size(); ++i) {
+    for (size_t i = 0; i < obj_materials.size(); ++i) {
         const std::string& texture_name = obj_materials[i].diffuse_texname;
         if (texture_name.empty()) {
             continue;
@@ -365,8 +365,8 @@ int main() {
             return 1;
         }
 
-        const std::size_t texture_bytes =
-            static_cast<std::size_t>(mtl_texture_widths[i]) *
+        const size_t texture_bytes =
+            static_cast<size_t>(mtl_texture_widths[i]) *
             mtl_texture_heights[i] * 4;
 
         cudaError_t upload_error =
@@ -426,7 +426,7 @@ int main() {
     // 保留 OBJ 自带的材质列表顺序，并将 MTL 的 Kd 转为漫反射材质。
     const int imported_material_base =
         static_cast<int>(host_materials.size());
-    for (std::size_t i = 0; i < obj_materials.size(); ++i) {
+    for (size_t i = 0; i < obj_materials.size(); ++i) {
         const tinyobj::material_t& obj_material = obj_materials[i];
         const color diffuse_color(
             obj_material.diffuse[0],
@@ -451,10 +451,10 @@ int main() {
     // 每个 BVH 三角形图元只保存三个索引和材质编号，不复制顶点坐标。
     std::vector<shape> host_shapes;
     host_shapes.reserve(scene_mesh.triangle_count());
-    for (std::size_t triangle_index = 0;
+    for (size_t triangle_index = 0;
          triangle_index < scene_mesh.triangle_count();
          ++triangle_index) {
-        const std::size_t index_offset = triangle_index * 3;
+        const size_t index_offset = triangle_index * 3;
         int material_index = 1; // 地面使用材质 1。
         if (triangle_index < imported_triangle_count) {
             const int obj_material_id = imported_material_ids[triangle_index];
@@ -564,8 +564,8 @@ int main() {
 
     const int width = cam.image_width;
     const int height = cam.image_height;
-    const std::size_t image_bytes =
-        static_cast<std::size_t>(width) * height * sizeof(float3);
+    const size_t image_bytes =
+        static_cast<size_t>(width) * height * sizeof(float3);
     float3* device_output = nullptr;
     cudaMalloc(&device_output, image_bytes);
 
@@ -588,7 +588,7 @@ int main() {
         return 1;
     }
 
-    std::vector<float3> host_output(static_cast<std::size_t>(width) * height);
+    std::vector<float3> host_output(static_cast<size_t>(width) * height);
     cudaMemcpy(
         host_output.data(),
         device_output,

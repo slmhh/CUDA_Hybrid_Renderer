@@ -7,6 +7,7 @@
 #include "../acceleration/bvh.cuh"
 
 #include<vector>
+#include<cstddef>
 
 // CPU 端的场景构建器，集中保存图元和材质
 struct scene_builder{
