@@ -8,6 +8,13 @@
 #include<string>
 #include<memory>
 
+// 一张已上传到 GPU 的纹理及其尺寸。
+struct gpu_texture_image {
+    unsigned char* pixels = nullptr;
+    int width = 0;
+    int height = 0;
+};
+
 struct texture_channel_stats{
     unsigned int min_value = 255;
     unsigned int max_value = 0;
@@ -30,14 +37,16 @@ inline bool load_and_upload_rgba_texture(
     int& width,
     int& height,
     int& source_channels,
-    texture_channel_stats& red_stats,
+    texture_channel_stats* red_stats,
     std::string& error_message
 ) {
     device_pixels = nullptr;
     width = 0;
     height = 0;
     source_channels = 0;
-    red_stats = texture_channel_stats{};
+    if (red_stats != nullptr) {
+        *red_stats = texture_channel_stats{};
+    }
 
     unsigned char* host_pixels = stbi_load(
         path.c_str(),
@@ -57,18 +66,20 @@ inline bool load_and_upload_rgba_texture(
     const size_t pixel_count = static_cast<size_t>(width) * height;
     const size_t image_bytes = pixel_count * 4;
 
-    double red_sum = 0.0;
-    for(size_t pixel = 0;pixel < pixel_count;pixel++){
-        const unsigned int red = host_pixels[pixel * 4];
-        if(red < red_stats.min_value){
-            red_stats.min_value = red;
+    if (red_stats != nullptr) {
+        double red_sum = 0.0;
+        for (size_t pixel = 0; pixel < pixel_count; pixel++) {
+            const unsigned int red = host_pixels[pixel * 4];
+            if (red < red_stats->min_value) {
+                red_stats->min_value = red;
+            }
+            if (red > red_stats->max_value) {
+                red_stats->max_value = red;
+            }
+            red_sum += red;
         }
-        if(red > red_stats.max_value){
-            red_stats.max_value = red;
-        }
-        red_sum += red;
+        red_stats->average = red_sum / pixel_count;
     }
-    red_stats.average = red_sum / pixel_count;
 
     cudaError_t result = cudaMalloc(reinterpret_cast<void**>(&device_pixels), image_bytes);
 
@@ -96,5 +107,4 @@ inline bool load_and_upload_rgba_texture(
     error_message.clear();
     return true;
 }
-
 #endif

@@ -10,13 +10,6 @@
 #include <vector>
 #include <cuda_runtime.h>
 
-// 一张已上传到 GPU 的纹理及其尺寸。
-struct gpu_texture_image {
-    unsigned char* pixels = nullptr;
-    int width = 0;
-    int height = 0;
-};
-
 // 一组 OBJ/MTL 材质贴图；对象析构时释放持有的 GPU 纹理。
 struct obj_material_texture_set {
     std::vector<gpu_texture_image> base_color;
@@ -90,7 +83,7 @@ inline bool load_obj_material_textures(
                 output_texture.width,
                 output_texture.height,
                 source_channels,
-                red_stats,
+                &red_stats,
                 texture_error
             )) {
             error_message = std::string("Failed to load ") +

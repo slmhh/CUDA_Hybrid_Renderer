@@ -47,7 +47,7 @@ constexpr char output_image_path[] = "./results/nailong_obj_path_trace.ppm";
 
 constexpr float aspect_ratio = 16.0f / 9.0f;
 constexpr int image_width = 1920;
-constexpr int samples_per_pixel = 64;
+constexpr int samples_per_pixel = 1024;
 constexpr int max_depth = 16;
 constexpr float vertical_fov_degrees = 38.0f;
 constexpr float focus_distance = 7.5f;
@@ -219,9 +219,7 @@ static bool add_nailong_mesh_to_scene(
     const std::vector<int>& imported_material_ids,
     const std::vector<tinyobj::material_t>& obj_materials,
     const obj_material_texture_set& mtl_textures,
-    unsigned char* ground_texture,
-    int ground_texture_width,
-    int ground_texture_height,
+    const gpu_texture_image& ground_texture,
     scene_builder& scene,
     std::string& error_message
 ) {
@@ -234,9 +232,9 @@ static bool add_nailong_mesh_to_scene(
         )));
     const int floor_material = scene.add_material(
         make_image_lambertian(
-            ground_texture,
-            ground_texture_width,
-            ground_texture_height
+            ground_texture.pixels,
+            ground_texture.width,
+            ground_texture.height
         )
     );
     const int imported_material_base =
@@ -290,9 +288,7 @@ static bool build_nailong_scene(
     obj_mesh_data& converted_obj,
     const std::vector<tinyobj::material_t>& obj_materials,
     const obj_material_texture_set& mtl_textures,
-    unsigned char* ground_texture,
-    int ground_texture_width,
-    int ground_texture_height,
+    const gpu_texture_image& ground_texture,
     const sphere_light& area_light,
     scene_builder& scene,
     mesh& scene_mesh,
@@ -318,8 +314,6 @@ static bool build_nailong_scene(
             obj_materials,
             mtl_textures,
             ground_texture,
-            ground_texture_width,
-            ground_texture_height,
             scene,
             error_message
         )) {
@@ -345,7 +339,6 @@ int main() {
     int texture_height = 0;
     int source_channels = 0;
     unsigned char* loaded_texture_pixels = nullptr;
-    texture_channel_stats ground_texture_stats;
     std::string texture_error;
 
     if(!load_and_upload_rgba_texture(
@@ -354,7 +347,7 @@ int main() {
             texture_width,
             texture_height,
             source_channels,
-            ground_texture_stats,
+            nullptr,
             texture_error
         )) {
         std::fprintf(stderr, "加载图片失败: %s\n", texture_error.c_str());
@@ -362,6 +355,10 @@ int main() {
     }
 
     cuda_device_buff device_texture_pixels(loaded_texture_pixels);
+    gpu_texture_image ground_texture;
+    ground_texture.pixels = device_texture_pixels.get();
+    ground_texture.width = texture_width;
+    ground_texture.height = texture_height;
 
     std::printf(
         "成功加载图片: %d x %d, 通道数: %d\n",
@@ -476,9 +473,7 @@ int main() {
             converted_obj,
             obj_materials,
             mtl_textures,
-            device_texture_pixels.get(),
-            texture_width,
-            texture_height,
+            ground_texture,
             area_light,
             scene,
             scene_mesh,
