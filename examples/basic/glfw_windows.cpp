@@ -1,6 +1,9 @@
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
+#include "../../src/core/input.hpp"
 #include <cstdio>
+#include <vector>
+
 
 static void on_framebuffer_resize(
     GLFWwindow*,
@@ -55,6 +58,9 @@ int main() {
 
     glfwMakeContextCurrent(window);
 
+    input app_input;
+    app_input.attach(window);
+
     glewExperimental = GL_TRUE;
     const GLenum glew_status = glewInit();
 
@@ -77,28 +83,30 @@ int main() {
     glfwGetFramebufferSize(window, &framebuffer_width, &framebuffer_height);
     glViewport(0, 0, framebuffer_width, framebuffer_height);
 
-    // 顶点着色器：接收位置和颜色，并把顶点位置传给光栅化阶段。
+    // 顶点着色器：位置仍然直接作为裁剪空间坐标；UV 原样传给片段着色器。
     const char* vertex_shader_source = R"(
     #version 330 core
     layout (location = 0) in vec3 in_position;
-    layout (location = 1) in vec3 in_color;
+    layout (location = 1) in vec2 in_uv;
 
-    out vec3 vertex_color;
+    out vec2 v_uv;
 
     void main() {
         gl_Position = vec4(in_position, 1.0);
-        vertex_color = in_color;
+        v_uv = in_uv;
     }
     )";
 
-    // 片段着色器：接收插值后的颜色，作为这个像素的最终颜色。
+    // 片段着色器：用插值后的 UV 从 2D 纹理采样。
     const char* fragment_shader_source = R"(
     #version 330 core
-    in vec3 vertex_color;
+    in vec2 v_uv;
     out vec4 out_color;
 
+    uniform sampler2D u_texture;
+
     void main() {
-        out_color = vec4(vertex_color, 1.0);
+        out_color = texture(u_texture, v_uv);
     }
     )";
 
@@ -138,61 +146,195 @@ int main() {
     glDeleteShader(vertex_shader);
     glDeleteShader(fragment_shader);
 
-    // 每个顶点存 6 个 float：位置 x/y/z，颜色 r/g/b。
+    // 棋盘格纹理绑定到纹理单元 0，片段着色器中的 u_texture 从该单元采样。
+    // glUniform1i 作用于当前 program，所以先调用 glUseProgram。
+    glUseProgram(shader_program);
+    glUniform1i(glGetUniformLocation(shader_program, "u_texture"), 0);
+
+    // ---------------------------------------------------------------------------
+    // 1. CPU 生成棋盘格图像。
+    //    每个像素 3 字节 RGB，行优先存储；第 0 行对应 OpenGL 的 v = 0（下边）。
+    // ---------------------------------------------------------------------------
+    constexpr int texture_width = 256;
+    constexpr int texture_height = 256;
+    constexpr int cell_size = 32; // 256 / 32 = 8
+
+    std::vector<unsigned char> checkerboard_pixels(
+        static_cast<size_t>(texture_width) * texture_height * 3,
+        0
+    );
+
+    for(int y = 0;y < texture_height;y++){
+        for(int x = 0;x < texture_width;x++){
+            const bool light_cell = ((x / cell_size) + (y / cell_size)) % 2 == 0;
+            const unsigned char base = light_cell ? 230 : 35;
+
+            unsigned char r = base;
+            unsigned char g = base;
+            unsigned char b = base;
+
+            // 四个角颜色不同，用来判断方向
+            if(x < cell_size && y < cell_size){
+            r = 255; g = 0;   b = 0;   // 左下：红
+            }
+            else if(x >= texture_width - cell_size && y < cell_size){
+                r = 0;   g = 255; b = 0;   // 右下：绿
+            }
+            else if(x < cell_size && y >= texture_height - cell_size){
+                r = 0;   g = 0;   b = 255; // 左上：蓝
+            }
+            else if(x >= texture_width - cell_size && y >= texture_height - cell_size){
+                r = 255; g = 255; b = 0;   // 右上：黄
+            }
+
+            const size_t offset = (static_cast<size_t>(y) * texture_width + x) * 3;
+
+            checkerboard_pixels[offset + 0] = r;
+            checkerboard_pixels[offset + 1] = g;
+            checkerboard_pixels[offset + 2] = b;
+        }
+    }
+
+    // ---------------------------------------------------------------------------
+    // 2. 创建并上传 2D 纹理。
+    // ---------------------------------------------------------------------------
+    GLuint texture = 0;
+    glGenTextures(1,&texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+
+    // 按 1 字节对齐读取每行，避免 RGB 行宽不是 4 的倍数时错位。
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+
+    glTexImage2D(
+        GL_TEXTURE_2D,
+        0,                  // mipmap 层级 0
+        GL_RGB8,            // GPU 内部格式
+        texture_width,
+        texture_height,
+        0,                  // 无边框
+        GL_RGB,             // CPU 数据格式
+        GL_UNSIGNED_BYTE,   // CPU 数据类型
+        checkerboard_pixels.data()
+    );
+
+    // 放大/缩小都用最近邻采样，保持格子边界清晰。
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    // 不让 UV 越界时重复纹理。
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    // 每个顶点存 5 个 float：位置 x/y/z 和 UV u/v。
+    // 四个顶点按逆时针顺序排列：左下、右下、右上、左上。
     // OpenGL 的可见裁剪空间范围是 [-1, 1]。
     const float vertices[] = {
-        // 位置                 // 颜色
-        0.0f,  0.65f, 0.0f,    1.0f, 0.1f, 0.1f, // 顶部：红
-        -0.65f, -0.55f, 0.0f,   0.1f, 1.0f, 0.1f, // 左下：绿
-        0.65f, -0.55f, 0.0f,   0.1f, 0.2f, 1.0f  // 右下：蓝
+        // 位置 xyz           // UV
+        -0.8f, -0.8f, 0.0f,   0.0f, 0.0f, // 左下
+         0.8f, -0.8f, 0.0f,   1.0f, 0.0f, // 右下
+         0.8f,  0.8f, 0.0f,   1.0f, 1.0f, // 右上
+        -0.8f,  0.8f, 0.0f,   0.0f, 1.0f  // 左上
+    };
+
+    // 两个三角形组成一个矩形：
+    // 三角形 1：左下 -> 右下 -> 右上
+    // 三角形 2：左下 -> 右上 -> 左上
+    const unsigned int indices[] = {
+        0, 1, 2,
+        0, 2, 3
     };
 
     GLuint vao = 0;
     GLuint vbo = 0;
+    GLuint ebo = 0;
 
     glGenVertexArrays(1, &vao);
     glGenBuffers(1, &vbo);
+    glGenBuffers(1, &ebo);
 
-    // VAO 保存顶点属性的配置；VBO 保存顶点数组本身。
+    // VAO 保存顶点属性配置和 EBO 绑定；VBO 保存顶点数据；EBO 保存索引。
     glBindVertexArray(vao);
+
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+    glBufferData(
+        GL_ELEMENT_ARRAY_BUFFER,
+        sizeof(indices),
+        indices,
+        GL_STATIC_DRAW
+    );
 
     // location = 0 对应着色器中的 in_position，每个顶点读 3 个 float。
     glVertexAttribPointer(
         0, 3, GL_FLOAT, GL_FALSE,
-        6 * sizeof(float), nullptr
+        5 * sizeof(float), nullptr
     );
     glEnableVertexAttribArray(0);
 
-    // location = 1 对应 in_color；颜色从每组 6 个 float 中的第 4 个开始读。
+    // location = 1 对应 in_uv；UV 从每组 5 个 float 中的第 4 个开始读。
     glVertexAttribPointer(
-        1, 3, GL_FLOAT, GL_FALSE,
-        6 * sizeof(float),
+        1, 2, GL_FLOAT, GL_FALSE,
+        5 * sizeof(float),
         reinterpret_cast<void*>(3 * sizeof(float))
     );
     glEnableVertexAttribArray(1);
 
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    // 只解绑 VAO；不要在 VAO 仍绑定时解绑 EBO，
+    // 因为 EBO 绑定属于 VAO 状态的一部分。
     glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-    while (!glfwWindowShouldClose(window)) {
-        if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
+    while(!glfwWindowShouldClose(window)){
+        glfwPollEvents();
+        const input_frame frame = app_input.consume_frame();
+
+        if (frame.is_key_down(key_code::ESCAPE)) {
             glfwSetWindowShouldClose(window, true);
         }
+
+        if (frame.was_key_pressed(key_code::R)) {
+            std::printf("R pressed\n");
+        }
+
+        // 临时验证输入。
+        char title[256] = {};
+        std::snprintf(
+            title,
+            sizeof(title),
+            "cursor=(%.1f, %.1f) scroll=(%.1f, %.1f) L=%d R=%d M=%d",
+            frame.cursor_dx,
+            frame.cursor_dy,
+            frame.scroll_dx,
+            frame.scroll_dy,
+            frame.is_mouse_down(mouse_button::LEFT) ? 1 : 0,
+            frame.is_mouse_down(mouse_button::RIGHT) ? 1 : 0,
+            frame.is_mouse_down(mouse_button::MIDDLE) ? 1 : 0
+        );
+        glfwSetWindowTitle(window, title);
+
 
         glClearColor(0.08f, 0.10f, 0.14f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
 
         glUseProgram(shader_program);
+
+        // 激活纹理单元 0，并绑定棋盘格纹理。
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texture);
+
         glBindVertexArray(vao);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
 
         glfwSwapBuffers(window);
-        glfwPollEvents();
     }
 
 
+    glDeleteTextures(1, &texture);
+    glDeleteBuffers(1, &ebo);
     glDeleteBuffers(1, &vbo);
     glDeleteVertexArrays(1, &vao);
     glDeleteProgram(shader_program);
