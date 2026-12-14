@@ -2,6 +2,7 @@
 #include <GLFW/glfw3.h>
 #include "../../src/core/input.hpp"
 #include "../../src/core/math3d.hpp"
+#include "../../src/core/orbit_camera.hpp"
 #include <cstdio>
 #include <vector>
 
@@ -159,18 +160,17 @@ int main() {
     glUseProgram(shader_program);
     glUniform1i(glGetUniformLocation(shader_program, "u_texture"), 0);
 
-    // 固定相机：先验证 view / projection 矩阵，暂不接输入。
-    // 相机故意偏离正前方，便于观察矩形的透视和 3D 朝向。
-    const math3d::vec3 camera_eye(2.0f, 1.5f, 4.0f);
-    const math3d::vec3 camera_center(0.0f, 0.0f, 0.0f);
-    const math3d::vec3 camera_up(0.0f, 1.0f, 0.0f);
-
-    // 使用 framebuffer 尺寸而不是窗口逻辑尺寸，HiDPI 下更准确。
-    const math3d::mat4 view = math3d::look_at(
-        camera_eye,
-        camera_center,
-        camera_up
+    // 保存初始相机状态，按 R 时恢复
+    const orbit_camera initial_camera(
+        math3d::vec3(2.0f, 1.5f, 4.0f),
+        math3d::vec3(0.0f, 0.0f, 0.0f)
     );
+
+    // 实际参与交互的相机
+    orbit_camera cam = initial_camera;
+
+    // 垂直视场角，平移与投影矩阵共用
+    const float fov_y = math3d::radians(45.0f);
 
     const GLint view_location =
         glGetUniformLocation(shader_program, "u_view");
@@ -332,24 +332,38 @@ int main() {
             glfwSetWindowShouldClose(window, true);
         }
 
-        if (frame.was_key_pressed(key_code::R)) {
-            std::printf("R pressed\n");
-        }
+        // 获取窗口逻辑尺寸，和 GLFW 鼠标坐标使用相同单位
+        int window_height = 0;
+        glfwGetWindowSize(window, nullptr, &window_height);
 
-        // 临时验证输入。
-        char title[256] = {};
-        std::snprintf(
-            title,
-            sizeof(title),
-            "cursor=(%.1f, %.1f) scroll=(%.1f, %.1f) L=%d R=%d M=%d",
-            frame.cursor_dx,
-            frame.cursor_dy,
-            frame.scroll_dx,
-            frame.scroll_dy,
-            frame.is_mouse_down(mouse_button::LEFT) ? 1 : 0,
-            frame.is_mouse_down(mouse_button::RIGHT) ? 1 : 0,
-            frame.is_mouse_down(mouse_button::MIDDLE) ? 1 : 0
-        );
+        // 获取本帧累计鼠标位移
+        const float dx = static_cast<float>(frame.cursor_dx);
+        const float dy = static_cast<float>(frame.cursor_dy);
+
+        // R 键恢复初始相机
+        if (frame.was_key_pressed(key_code::R)) {
+            cam = initial_camera;
+        }
+        else {
+            // 左键拖动：旋转相机
+            if (frame.is_mouse_down(mouse_button::LEFT)
+                && !frame.was_mouse_pressed(mouse_button::LEFT)) {
+
+                cam.rotate(dx, dy);
+            }
+
+            // 右键拖动：平移相机
+            else if (frame.is_mouse_down(mouse_button::RIGHT)
+                    && !frame.was_mouse_pressed(mouse_button::RIGHT)) {
+
+                cam.pan(dx, dy, fov_y, window_height);
+            }
+
+            // 滚轮：推拉相机
+            if (frame.scroll_dy != 0.0) {
+                cam.dolly(static_cast<float>(frame.scroll_dy));
+            }
+        }
 
         int current_fb_width = 0;
         int current_fb_height = 0;
@@ -365,15 +379,21 @@ int main() {
             continue;
         }
 
-        const float aspect = static_cast<float>(current_fb_width) / static_cast<float>(current_fb_height);
+        // 根据帧缓冲区尺寸计算宽高比
+        const float aspect =
+            static_cast<float>(current_fb_width)
+            / static_cast<float>(current_fb_height);
+
+        // 每一帧根据最新相机状态生成视图矩阵
+        const math3d::mat4 view = cam.view_matrix();
+
+        // 生成透视投影矩阵
         const math3d::mat4 projection = math3d::perspective(
-            math3d::radians(45.0f),
+            fov_y,
             aspect,
             0.1f,
             100.0f
         );
-
-        glfwSetWindowTitle(window, title);
 
 
         glClearColor(0.08f, 0.10f, 0.14f, 1.0f);
