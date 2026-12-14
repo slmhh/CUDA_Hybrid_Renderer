@@ -1,6 +1,7 @@
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 #include "../../src/core/input.hpp"
+#include "../../src/core/math3d.hpp"
 #include <cstdio>
 #include <vector>
 
@@ -83,16 +84,23 @@ int main() {
     glfwGetFramebufferSize(window, &framebuffer_width, &framebuffer_height);
     glViewport(0, 0, framebuffer_width, framebuffer_height);
 
-    // 顶点着色器：位置仍然直接作为裁剪空间坐标；UV 原样传给片段着色器。
+    // 为后续 3D 几何和遮挡关系启用深度测试。
+    glEnable(GL_DEPTH_TEST);
+
+    // 顶点着色器：把世界坐标先变换到视图空间，再投影到裁剪空间。
+    // UV 原样传给片段着色器。
     const char* vertex_shader_source = R"(
     #version 330 core
     layout (location = 0) in vec3 in_position;
     layout (location = 1) in vec2 in_uv;
 
+    uniform mat4 u_view;
+    uniform mat4 u_projection;
+
     out vec2 v_uv;
 
     void main() {
-        gl_Position = vec4(in_position, 1.0);
+        gl_Position = u_projection * u_view * vec4(in_position, 1.0);
         v_uv = in_uv;
     }
     )";
@@ -150,6 +158,33 @@ int main() {
     // glUniform1i 作用于当前 program，所以先调用 glUseProgram。
     glUseProgram(shader_program);
     glUniform1i(glGetUniformLocation(shader_program, "u_texture"), 0);
+
+    // 固定相机：先验证 view / projection 矩阵，暂不接输入。
+    // 相机故意偏离正前方，便于观察矩形的透视和 3D 朝向。
+    const math3d::vec3 camera_eye(2.0f, 1.5f, 4.0f);
+    const math3d::vec3 camera_center(0.0f, 0.0f, 0.0f);
+    const math3d::vec3 camera_up(0.0f, 1.0f, 0.0f);
+
+    // 使用 framebuffer 尺寸而不是窗口逻辑尺寸，HiDPI 下更准确。
+    const math3d::mat4 view = math3d::look_at(
+        camera_eye,
+        camera_center,
+        camera_up
+    );
+
+    const GLint view_location =
+        glGetUniformLocation(shader_program, "u_view");
+
+    const GLint projection_location =
+        glGetUniformLocation(shader_program, "u_projection");
+
+    if (view_location < 0 || projection_location < 0) {
+        std::fprintf(stderr, "Failed to find matrix uniforms.\n");
+        glDeleteProgram(shader_program);
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return 1;
+    }
 
     // ---------------------------------------------------------------------------
     // 1. CPU 生成棋盘格图像。
@@ -227,15 +262,14 @@ int main() {
 
     glBindTexture(GL_TEXTURE_2D, 0);
 
-    // 每个顶点存 5 个 float：位置 x/y/z 和 UV u/v。
+    // 世界空间中的矩形，位于 z = 0 平面，边长 2。
     // 四个顶点按逆时针顺序排列：左下、右下、右上、左上。
-    // OpenGL 的可见裁剪空间范围是 [-1, 1]。
     const float vertices[] = {
-        // 位置 xyz           // UV
-        -0.8f, -0.8f, 0.0f,   0.0f, 0.0f, // 左下
-         0.8f, -0.8f, 0.0f,   1.0f, 0.0f, // 右下
-         0.8f,  0.8f, 0.0f,   1.0f, 1.0f, // 右上
-        -0.8f,  0.8f, 0.0f,   0.0f, 1.0f  // 左上
+        // 世界坐标 xyz        // UV
+        -1.0f, -1.0f, 0.0f,    0.0f, 0.0f, // 左下
+         1.0f, -1.0f, 0.0f,    1.0f, 0.0f, // 右下
+         1.0f,  1.0f, 0.0f,    1.0f, 1.0f, // 右上
+        -1.0f,  1.0f, 0.0f,    0.0f, 1.0f  // 左上
     };
 
     // 两个三角形组成一个矩形：
@@ -288,6 +322,8 @@ int main() {
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
+
+    // ===================== 主循环 =========================
     while(!glfwWindowShouldClose(window)){
         glfwPollEvents();
         const input_frame frame = app_input.consume_frame();
@@ -314,13 +350,51 @@ int main() {
             frame.is_mouse_down(mouse_button::RIGHT) ? 1 : 0,
             frame.is_mouse_down(mouse_button::MIDDLE) ? 1 : 0
         );
+
+        int current_fb_width = 0;
+        int current_fb_height = 0;
+        glfwGetFramebufferSize(
+            window,
+            &current_fb_width,
+            &current_fb_height
+        );
+
+        // 最小化时尺寸可能为0，跳过渲染避免除零
+        if(current_fb_width <= 0 || current_fb_height <= 0){
+            glfwWaitEventsTimeout(0.1);
+            continue;
+        }
+
+        const float aspect = static_cast<float>(current_fb_width) / static_cast<float>(current_fb_height);
+        const math3d::mat4 projection = math3d::perspective(
+            math3d::radians(45.0f),
+            aspect,
+            0.1f,
+            100.0f
+        );
+
         glfwSetWindowTitle(window, title);
 
 
         glClearColor(0.08f, 0.10f, 0.14f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         glUseProgram(shader_program);
+
+        // math3d::mat4 是列主序，GL_FALSE 表示不转置。
+        glUniformMatrix4fv(
+            view_location,
+            1,
+            GL_FALSE,
+            &view.m[0][0]
+        );
+
+        glUniformMatrix4fv(
+            projection_location,
+            1,
+            GL_FALSE,
+            &projection.m[0][0]
+        );
 
         // 激活纹理单元 0，并绑定棋盘格纹理。
         glActiveTexture(GL_TEXTURE0);
