@@ -140,6 +140,73 @@ namespace math3d {
         return degrees * pi / 180.0f;
     }
 
+    // 平移矩阵
+    inline mat4 translate(const vec3& offset){
+        mat4 result = mat4::identity();
+
+        result.at(0,3) = offset.x;
+        result.at(1,3) = offset.y;
+        result.at(2,3) = offset.z;
+        
+        return result;
+    }
+
+    // 缩放矩阵
+    inline mat4 scale(const vec3& factors){
+        mat4 result = mat4::identity();
+
+        result.at(0,0) = factors.x;
+        result.at(1,1) = factors.y;
+        result.at(2,2) = factors.z;
+        
+        return result;
+    }
+
+    // 绕 x 轴旋转
+    inline mat4 rotate_x(float angle){
+        mat4 result = mat4::identity();
+        
+        const float c = std::cos(angle);
+        const float s = std::sin(angle);
+
+        result.at(1,1) = c;
+        result.at(1,2) = -s;
+        result.at(2,1) = s;
+        result.at(2,2) = c;
+
+        return result;
+    }
+
+    // 绕 y 轴旋转
+    inline mat4 rotate_y(float angle){
+        mat4 result = mat4::identity();
+        
+        const float c = std::cos(angle);
+        const float s = std::sin(angle);
+
+        result.at(0,0) = c;
+        result.at(0,2) = s;
+        result.at(2,0) = -s;
+        result.at(2,2) = c;
+
+        return result;
+    }
+
+    // 绕 z 轴旋转
+    inline mat4 rotate_z(float angle){
+        mat4 result = mat4::identity();
+        
+        const float c = std::cos(angle);
+        const float s = std::sin(angle);
+
+        result.at(0,0) = c;
+        result.at(0,1) = -s;
+        result.at(1,0) = s;
+        result.at(1,1) = c;
+
+        return result;
+    }
+
     // 右手坐标系，相机看向 -Z。
     inline mat4 look_at(
         const vec3& eye,

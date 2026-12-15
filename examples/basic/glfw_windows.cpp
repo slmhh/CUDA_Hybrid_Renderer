@@ -4,6 +4,7 @@
 #include "../../src/core/math3d.hpp"
 #include "../../src/core/orbit_camera.hpp"
 #include <cstdio>
+#include <algorithm>
 #include <vector>
 
 
@@ -101,16 +102,29 @@ int main() {
     // UV 原样传给片段着色器。
     const char* vertex_shader_source = R"(
     #version 330 core
+
     layout (location = 0) in vec3 in_position;
     layout (location = 1) in vec2 in_uv;
 
+    uniform mat4 u_model;
     uniform mat4 u_view;
     uniform mat4 u_projection;
 
     out vec2 v_uv;
 
     void main() {
-        gl_Position = u_projection * u_view * vec4(in_position, 1.0);
+        // 局部坐标 -> 世界坐标
+        vec4 world_position =
+            u_model * vec4(in_position, 1.0);
+
+        // 世界坐标 -> 观察坐标
+        vec4 view_position =
+            u_view * world_position;
+
+        // 观察坐标 -> 裁剪坐标
+        gl_Position =
+            u_projection * view_position;
+
         v_uv = in_uv;
     }
     )";
@@ -181,13 +195,16 @@ int main() {
     // 垂直视场角，平移与投影矩阵共用
     const float fov_y = math3d::radians(45.0f);
 
+    // 获取模型矩阵在着色器中的 uniform 位置
+    const GLint model_location = glGetUniformLocation(shader_program, "u_model");
+
     const GLint view_location =
         glGetUniformLocation(shader_program, "u_view");
 
     const GLint projection_location =
         glGetUniformLocation(shader_program, "u_projection");
 
-    if (view_location < 0 || projection_location < 0) {
+    if (view_location < 0 || projection_location < 0 || model_location < 0) {
         std::fprintf(stderr, "Failed to find matrix uniforms.\n");
         glDeleteProgram(shader_program);
         glfwDestroyWindow(window);
@@ -371,11 +388,40 @@ int main() {
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
+    // ================= 模型变换参数 =================
+    // 模型在世界空间中的位置
+    math3d::vec3 model_position(0.0f, 0.0f, 0.0f);
+
+    // 模型绕 Y 轴的旋转角度，单位为弧度
+    float model_rotation_y = 0.0f;
+
+    // 模型沿三个轴的缩放比例
+    math3d::vec3 model_scale(1.5f, 0.5f, 1.0f);
+
+    // 每秒移动2个世界坐标单位
+    constexpr float move_speed = 2.0f;
+
+    // 每秒旋转90度
+    const float rotate_speed = math3d::radians(90.0f);
+
+    // 上一帧的时间，用于计算帧时间
+    double last_time = glfwGetTime();
 
     // ===================== 主循环 =========================
     while(!glfwWindowShouldClose(window)){
         glfwPollEvents();
         const input_frame frame = app_input.consume_frame();
+
+        // 获取当前时间，单位为秒
+        const double current_time = glfwGetTime();
+
+        // 计算上一帧到当前帧经过的时间
+        // 限制最大时间步长，避免窗口卡顿后物体突然跳动
+        const float delta_time = static_cast<float>(
+            std::min(current_time - last_time, 0.1)
+        );
+
+        last_time = current_time;
 
         if (frame.is_key_down(key_code::ESCAPE)) {
             glfwSetWindowShouldClose(window, true);
@@ -392,8 +438,43 @@ int main() {
         // R 键恢复初始相机
         if (frame.was_key_pressed(key_code::R)) {
             cam = initial_camera;
+
+            model_position = math3d::vec3(0.0f, 0.0f, 0.0f);
+            model_rotation_y = 0.0f;
+            model_scale = math3d::vec3(1.0f, 1.0f, 1.0f);
         }
         else {
+            // 当前帧的移动距离和旋转角度
+            const float move_step = move_speed * delta_time;
+            const float rotate_step = rotate_speed * delta_time;
+
+            // A / D 控制模型沿世界 X 轴移动
+            if (frame.is_key_down(key_code::A)) {
+                model_position.x -= move_step;
+            }
+
+            if (frame.is_key_down(key_code::D)) {
+                model_position.x += move_step;
+            }
+
+            // W / S 控制模型沿世界 Z 轴移动
+            if (frame.is_key_down(key_code::W)) {
+                model_position.z -= move_step;
+            }
+
+            if (frame.is_key_down(key_code::S)) {
+                model_position.z += move_step;
+            }
+
+            // Q / E 控制模型绕 Y 轴旋转
+            if (frame.is_key_down(key_code::Q)) {
+                model_rotation_y += rotate_step;
+            }
+
+            if (frame.is_key_down(key_code::E)) {
+                model_rotation_y -= rotate_step;
+            }
+
             // 左键拖动：旋转相机
             if (frame.is_mouse_down(mouse_button::LEFT)
                 && !frame.was_mouse_pressed(mouse_button::LEFT)) {
@@ -433,6 +514,19 @@ int main() {
             static_cast<float>(current_fb_width)
             / static_cast<float>(current_fb_height);
 
+        // 平移矩阵
+        const math3d::mat4 translation = math3d::translate(model_position);
+
+        // 旋转矩阵
+        const math3d::mat4 rotation = math3d::rotate_y(model_rotation_y);
+
+        // 缩放矩阵
+        const math3d::mat4 scaling = math3d::scale(model_scale);
+
+        // 组合为最终模型矩阵
+        // 对顶点的实际作用顺序：缩放 -> 旋转 -> 平移
+        const math3d::mat4 model = translation * rotation * scaling;
+
         // 每一帧根据最新相机状态生成视图矩阵
         const math3d::mat4 view = cam.view_matrix();
 
@@ -449,6 +543,14 @@ int main() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         glUseProgram(shader_program);
+
+        // 将 CPU 计算出的模型矩阵上传到 GPU
+        glUniformMatrix4fv(
+            model_location,
+            1,
+            GL_FALSE,
+            &model.m[0][0]
+        );
 
         // math3d::mat4 是列主序，GL_FALSE 表示不转置。
         glUniformMatrix4fv(
