@@ -3,6 +3,8 @@
 #include "../../src/core/input.hpp"
 #include "../../src/core/math3d.hpp"
 #include "../../src/core/orbit_camera.hpp"
+#include "../../src/rendering/rasterizer/gl_mesh.hpp"
+#include <iterator>
 #include <cstdio>
 #include <algorithm>
 #include <vector>
@@ -291,7 +293,7 @@ int main() {
     // 立方体中心位于原点，边长为2。
     // 每个面使用4个独立顶点，每个顶点包含 xyz 和 uv。
     // 从立方体外部观察，每个面的顶点均按逆时针排列。
-    const float vertices[] = {
+    const gl_vertex vertices[] = {
 
         // ================= 正面 +Z =================
         // 位置 xyz              // UV
@@ -341,52 +343,15 @@ int main() {
         20, 21, 22,   20, 22, 23  // 底面
     };
 
-    // 自动计算索引数量，避免在绘制时硬编码36
-    constexpr GLsizei index_count = static_cast<GLsizei>(
-        sizeof(indices) / sizeof(indices[0])
-    );
-
-    GLuint vao = 0;
-    GLuint vbo = 0;
-    GLuint ebo = 0;
-
-    glGenVertexArrays(1, &vao);
-    glGenBuffers(1, &vbo);
-    glGenBuffers(1, &ebo);
-
-    // VAO 保存顶点属性配置和 EBO 绑定；VBO 保存顶点数据；EBO 保存索引。
-    glBindVertexArray(vao);
-
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
-    glBufferData(
-        GL_ELEMENT_ARRAY_BUFFER,
-        sizeof(indices),
+    // 限制 OpenGL Mesh 的生命周期
+{
+    // 创建立方体 Mesh，并将数据上传到 GPU
+    gl_mesh cube(
+        vertices,
+        std::size(vertices),
         indices,
-        GL_STATIC_DRAW
+        std::size(indices)
     );
-
-    // location = 0 对应着色器中的 in_position，每个顶点读 3 个 float。
-    glVertexAttribPointer(
-        0, 3, GL_FLOAT, GL_FALSE,
-        5 * sizeof(float), nullptr
-    );
-    glEnableVertexAttribArray(0);
-
-    // location = 1 对应 in_uv；UV 从每组 5 个 float 中的第 4 个开始读。
-    glVertexAttribPointer(
-        1, 2, GL_FLOAT, GL_FALSE,
-        5 * sizeof(float),
-        reinterpret_cast<void*>(3 * sizeof(float))
-    );
-    glEnableVertexAttribArray(1);
-
-    // 只解绑 VAO；不要在 VAO 仍绑定时解绑 EBO，
-    // 因为 EBO 绑定属于 VAO 状态的一部分。
-    glBindVertexArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
 
     // ================= 模型变换参数 =================
     // 模型在世界空间中的位置
@@ -396,7 +361,8 @@ int main() {
     float model_rotation_y = 0.0f;
 
     // 模型沿三个轴的缩放比例
-    math3d::vec3 model_scale(1.5f, 0.5f, 1.0f);
+    const math3d::vec3 initial_scale(1.5f, 0.5f, 1.0f);
+    math3d::vec3 model_scale = initial_scale;
 
     // 每秒移动2个世界坐标单位
     constexpr float move_speed = 2.0f;
@@ -441,7 +407,7 @@ int main() {
 
             model_position = math3d::vec3(0.0f, 0.0f, 0.0f);
             model_rotation_y = 0.0f;
-            model_scale = math3d::vec3(1.0f, 1.0f, 1.0f);
+            model_scale = initial_scale;
         }
         else {
             // 当前帧的移动距离和旋转角度
@@ -571,26 +537,17 @@ int main() {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture);
 
-        glBindVertexArray(vao);
-        // 绘制立方体的12个三角形
-        glDrawElements(
-            GL_TRIANGLES,
-            index_count,
-            GL_UNSIGNED_INT,
-            nullptr
-        );
-
+        cube.draw();
         glfwSwapBuffers(window);
     }
 
+} // cube 在这里析构，自动释放 VAO、VBO、EBO
 
     glDeleteTextures(1, &texture);
-    glDeleteBuffers(1, &ebo);
-    glDeleteBuffers(1, &vbo);
-    glDeleteVertexArrays(1, &vao);
     glDeleteProgram(shader_program);
 
     glfwDestroyWindow(window);
     glfwTerminate();
+
     return 0;
 }
