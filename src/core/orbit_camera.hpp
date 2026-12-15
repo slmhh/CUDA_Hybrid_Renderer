@@ -23,7 +23,7 @@ class orbit_camera{
 
             // 在 XZ 平面上的投影长度
             const float horizontal = std::sqrt(
-                offset.x * offset.x + offset.y * offset.y
+                offset.x * offset.x + offset.z * offset.z
             );
 
             yaw_ = std::atan2(offset.x,offset.z);
@@ -57,7 +57,7 @@ class orbit_camera{
 
         // 鼠标左键拖动，围绕物体旋转
         void rotate(float dx,float dy){
-            yaw_ += dx * rotation_speed_;
+            yaw_ -= dx * rotation_speed_;
             pitch_ += dy * rotation_speed_;
 
             pitch_ = std::clamp(
@@ -96,10 +96,10 @@ class orbit_camera{
                 math3d::cross(forward,world_up_)
             );
             // 上方
-            const math3d::vec3 up = math3d::cross(forward,right);
+            const math3d::vec3 up = math3d::cross(right,forward);
             const float visible_height = 2.0f * distance_ * std::tan(fov_y_radians * 0.5f);
             const float world_per_pixel = visible_height / static_cast<float>(window_height);
-            target_ = target_ - right * (dx * world_per_pixel) - up * (dy * world_per_pixel);
+            target_ = target_ - right * (dx * world_per_pixel) + up * (dy * world_per_pixel);
         }
     private:
         // 相机观察目标点
