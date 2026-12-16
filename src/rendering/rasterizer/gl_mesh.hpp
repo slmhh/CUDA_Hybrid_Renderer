@@ -87,7 +87,6 @@ class gl_mesh{
                     offsetof(gl_vertex, nx)
                 )
             );
-
             glEnableVertexAttribArray(2);
 
             glBindVertexArray(0);

@@ -342,11 +342,13 @@ int main() {
     // 输出给片段着色器
     out vec2 v_uv;
     out vec3 v_world_normal;
+    out vec3 v_world_position;
 
     void main() {
         // 局部坐标 -> 世界坐标
-        vec4 world_position =
-            u_model * vec4(in_position, 1.0);
+        vec4 world_position = u_model * vec4(in_position, 1.0);
+
+        v_world_position = world_position.xyz;
 
         // 世界坐标 -> 裁剪坐标
         gl_Position =
@@ -372,6 +374,7 @@ int main() {
     // 从顶点着色器接收插值后的属性
     in vec2 v_uv;
     in vec3 v_world_normal;
+    in vec3 v_world_position;
 
     out vec4 out_color;
 
@@ -386,6 +389,15 @@ int main() {
 
     // 环境光颜色及强度
     uniform vec3 u_ambient_color;
+
+    // 摄像机的世界空间位置
+    uniform vec3 u_camera_position;
+
+    // 镜面反射强度
+    uniform float u_specular_strength;
+
+    // 高光指数，越大高光越集中
+    uniform float u_shininess;
 
     // 将线性 RGB 转换为 sRGB，供显示器显示
     vec3 linear_to_srgb(vec3 color) {
@@ -405,30 +417,64 @@ int main() {
     }
 
     void main() {
-        // 采样基础颜色，OpenGL 自动完成 sRGB 解码
+        // 基础颜色，采样时自动完成 sRGB -> Linear
         vec3 base_color = texture(u_texture, v_uv).rgb;
 
-        // 插值后的法线需要重新归一化
+        // N：表面单位法线
         vec3 N = normalize(v_world_normal);
 
-        // 归一化光照方向
+        // L：表面指向光源的单位方向
         vec3 L = normalize(u_light_direction);
 
-        // Lambert 余弦定律
-        float NdotL = max(dot(N, L), 0.0);
+        // V：表面指向摄像机的单位方向
+        vec3 V = normalize(
+            u_camera_position - v_world_position
+        );
 
-        // 环境光
+        // ================= 环境光 =================
+
         vec3 ambient =
             base_color * u_ambient_color;
 
-        // 漫反射方向光
+        // ================= 漫反射 =================
+
+        float NdotL = max(dot(N, L), 0.0);
+
         vec3 diffuse =
             base_color * u_light_color * NdotL;
 
-        // 在线性空间中累加光照
-        vec3 final_color = ambient + diffuse;
+        // ================= 镜面反射 =================
 
-        // 转换回 sRGB，输出最终颜色
+        vec3 specular = vec3(0.0);
+
+        // 只在朝向光源和摄像机的表面计算高光
+        if (NdotL > 0.0 && dot(N, V) > 0.0) {
+
+            // 半程向量
+            vec3 H = normalize(L + V);
+
+            // 法线与半程向量的夹角余弦
+            float NdotH = max(dot(N, H), 0.0);
+
+            // Blinn-Phong 高光因子
+            float specular_factor = pow(
+                NdotH,
+                u_shininess
+            );
+
+            // 镜面反射颜色
+            specular =
+                u_light_color
+                * u_specular_strength
+                * specular_factor;
+        }
+
+        // ================= 光照合成 =================
+
+        vec3 final_color =
+            ambient + diffuse + specular;
+
+        // 线性空间转换回 sRGB
         out_color = vec4(
             linear_to_srgb(final_color),
             1.0
@@ -501,6 +547,12 @@ int main() {
         0.25f
     );
 
+    // 镜面反射强度，控制高光亮度
+    constexpr float specular_strength = 0.35f;
+
+    // 高光指数，控制高光的集中程度
+    constexpr float shininess = 64.0f;
+
     // 获取光照 uniform 的位置
     const GLint light_direction_location =
         glGetUniformLocation(
@@ -518,6 +570,27 @@ int main() {
         glGetUniformLocation(
             shader_program,
             "u_ambient_color"
+        );
+
+    // 摄像机位置
+    const GLint camera_position_location =
+        glGetUniformLocation(
+            shader_program,
+            "u_camera_position"
+        );
+
+    // 镜面反射强度
+    const GLint specular_strength_location =
+        glGetUniformLocation(
+            shader_program,
+            "u_specular_strength"
+        );
+
+    // 高光指数
+    const GLint shininess_location =
+        glGetUniformLocation(
+            shader_program,
+            "u_shininess"
         );
 
     // 上传方向光方向
@@ -542,6 +615,18 @@ int main() {
         ambient_color.x,
         ambient_color.y,
         ambient_color.z
+    );
+
+    // 上传镜面反射强度
+    glUniform1f(
+        specular_strength_location,
+        specular_strength
+    );
+
+    // 上传高光指数
+    glUniform1f(
+        shininess_location,
+        shininess
     );
 
 
@@ -783,6 +868,17 @@ int main() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         glUseProgram(shader_program);
+
+        // 获取当前帧摄像机的世界空间位置
+        const math3d::vec3 camera_position = cam.position();
+
+        // 上传摄像机位置，用于计算镜面反射方向
+        glUniform3f(
+            camera_position_location,
+            camera_position.x,
+            camera_position.y,
+            camera_position.z
+        );
 
         // 将 CPU 计算出的模型矩阵上传到 GPU
         glUniformMatrix4fv(
