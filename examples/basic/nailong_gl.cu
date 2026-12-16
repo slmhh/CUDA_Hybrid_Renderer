@@ -139,8 +139,15 @@ static bool load_gl_obj(
     return true;
 }
 
+// OpenGL 纹理的用途
+enum class gl_texture_type {
+    BASE_COLOR,   // 基础颜色，需要 sRGB 解码
+    ROUGHNESS,    // 粗糙度，线性标量
+    METALLIC      // 金属度，线性标量
+};
+
 // 加载图片，并创建 OpenGL 2D 纹理
-static GLuint load_gl_texture(const char* path) {
+static GLuint load_gl_texture(const char* path,gl_texture_type type) {
     int width = 0;
     int height = 0;
     int channels = 0;
@@ -177,11 +184,17 @@ static GLuint load_gl_texture(const char* path) {
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
 
+    // 根据纹理用途决定 GPU 内部存储格式
+    const GLint internal_format =
+        type == gl_texture_type::BASE_COLOR
+            ? GL_SRGB8_ALPHA8
+            : GL_R8;
+
     // 上传图片数据
     glTexImage2D(
         GL_TEXTURE_2D,
         0,
-        GL_SRGB8_ALPHA8,
+        internal_format,
         width,
         height,
         0,
@@ -378,8 +391,23 @@ int main() {
 
     out vec4 out_color;
 
-    // 基础颜色纹理
-    uniform sampler2D u_texture;
+    // ================= PBR 材质纹理 =================
+
+    // 基础颜色
+    uniform sampler2D u_base_color_texture;
+
+    // 粗糙度
+    uniform sampler2D u_roughness_texture;
+
+    // 金属度
+    uniform sampler2D u_metallic_texture;
+
+    // 材质调试显示模式
+    // 0：正常光照
+    // 1：基础颜色
+    // 2：粗糙度
+    // 3：金属度
+    uniform int u_debug_mode;
 
     // 从物体表面指向光源的世界空间方向
     uniform vec3 u_light_direction;
@@ -417,8 +445,48 @@ int main() {
     }
 
     void main() {
-        // 基础颜色，采样时自动完成 sRGB -> Linear
-        vec3 base_color = texture(u_texture, v_uv).rgb;
+        // ================= 材质属性采样 =================
+
+        // 基础颜色，OpenGL 自动执行 sRGB -> Linear
+        vec3 base_color =
+            texture(u_base_color_texture, v_uv).rgb;
+
+        // 粗糙度，直接读取线性 R 通道
+        float roughness =
+            texture(u_roughness_texture, v_uv).r;
+
+        // 金属度，直接读取线性 R 通道
+        float metallic =
+            texture(u_metallic_texture, v_uv).r;
+
+        // ================= 材质调试视图 =================
+
+        // 模式 1：显示基础颜色，不计算光照
+        if (u_debug_mode == 1) {
+            out_color = vec4(
+                linear_to_srgb(base_color),
+                1.0
+            );
+            return;
+        }
+
+        // 模式 2：将粗糙度映射为灰度
+        if (u_debug_mode == 2) {
+            out_color = vec4(
+                vec3(roughness),
+                1.0
+            );
+            return;
+        }
+
+        // 模式 3：将金属度映射为灰度
+        if (u_debug_mode == 3) {
+            out_color = vec4(
+                vec3(metallic),
+                1.0
+            );
+            return;
+        }
 
         // N：表面单位法线
         vec3 N = normalize(v_world_normal);
@@ -518,10 +586,42 @@ int main() {
     glDeleteShader(vertex_shader);
     glDeleteShader(fragment_shader);
 
-    // 棋盘格纹理绑定到纹理单元 0，片段着色器中的 u_texture 从该单元采样。
-    // glUniform1i 作用于当前 program，所以先调用 glUseProgram。
+    // ================= 设置纹理采样器 =================
     glUseProgram(shader_program);
-    glUniform1i(glGetUniformLocation(shader_program, "u_texture"), 0);
+
+    // 基础颜色使用纹理单元 0
+    glUniform1i(
+        glGetUniformLocation(
+            shader_program,
+            "u_base_color_texture"
+        ),
+        0
+    );
+
+    // 粗糙度使用纹理单元 1
+    glUniform1i(
+        glGetUniformLocation(
+            shader_program,
+            "u_roughness_texture"
+        ),
+        1
+    );
+
+    // 金属度使用纹理单元 2
+    glUniform1i(
+        glGetUniformLocation(
+            shader_program,
+            "u_metallic_texture"
+        ),
+        2
+    );
+
+    // 获取调试模式 uniform 的位置
+    const GLint debug_mode_location =
+        glGetUniformLocation(
+            shader_program,
+            "u_debug_mode"
+        );
 
     // ================= 光照参数 =================
 
@@ -667,8 +767,17 @@ int main() {
     const std::string obj_path =
         model_directory + "big_nailong.obj";
 
-    const std::string texture_path =
+    // 基础颜色贴图
+    const std::string base_color_path =
         model_directory + "texture_pbr_v130.png";
+
+    // 粗糙度贴图
+    const std::string roughness_path =
+        model_directory + "texture_pbr_v130_roughness.png";
+
+    // 金属度贴图
+    const std::string metallic_path =
+        model_directory + "texture_pbr_v130_metallic.png";
 
     // ================= 加载模型数据 =================
 
@@ -689,16 +798,39 @@ int main() {
         return 1;
     }
 
-    // ================= 加载基础颜色纹理 =================
+    // ================= 加载 PBR 材质纹理 =================
+    // 纹理数组下标同时对应后续使用的纹理单元编号
+    const GLuint textures[3] = {
+        // 纹理单元 0：基础颜色
+        load_gl_texture(
+            base_color_path.c_str(),
+            gl_texture_type::BASE_COLOR
+        ),
 
-    GLuint texture = load_gl_texture(
-        texture_path.c_str()
-    );
+        // 纹理单元 1：粗糙度
+        load_gl_texture(
+            roughness_path.c_str(),
+            gl_texture_type::ROUGHNESS
+        ),
 
-    if (texture == 0) {
+        // 纹理单元 2：金属度
+        load_gl_texture(
+            metallic_path.c_str(),
+            gl_texture_type::METALLIC
+        )
+    };
+
+    // 检查三张纹理是否全部加载成功
+    if (textures[0] == 0 ||
+        textures[1] == 0 ||
+        textures[2] == 0) {
+
+        glDeleteTextures(3, textures);
         glDeleteProgram(shader_program);
+
         glfwDestroyWindow(window);
         glfwTerminate();
+
         return 1;
     }
 
@@ -731,11 +863,32 @@ int main() {
 
     // 上一帧的时间，用于计算帧时间
     double last_time = glfwGetTime();
+    // 当前材质调试模式
+    int debug_mode = 0;
+
+    // 各模式对应的名称
+    const char* debug_mode_names[] = {
+        "Blinn-Phong",
+        "Base Color",
+        "Roughness",
+        "Metallic"
+    };
 
     // ===================== 主循环 =========================
     while(!glfwWindowShouldClose(window)){
         glfwPollEvents();
         const input_frame frame = app_input.consume_frame();
+
+        // 按下鼠标中键，循环切换材质调试视图
+        if (frame.was_mouse_pressed(mouse_button::MIDDLE)) {
+
+            debug_mode = (debug_mode + 1) % 4;
+
+            std::printf(
+                "Debug mode: %s\n",
+                debug_mode_names[debug_mode]
+            );
+        }
 
         // 获取当前时间，单位为秒
         const double current_time = glfwGetTime();
@@ -869,6 +1022,12 @@ int main() {
 
         glUseProgram(shader_program);
 
+        // 上传当前显示模式
+        glUniform1i(
+            debug_mode_location,
+            debug_mode
+        );
+
         // 获取当前帧摄像机的世界空间位置
         const math3d::vec3 camera_position = cam.position();
 
@@ -903,9 +1062,21 @@ int main() {
             &projection.m[0][0]
         );
 
-        // 激活纹理单元 0，并绑定棋盘格纹理。
+        // ================= 绑定 PBR 材质纹理 =================
+        // 纹理单元 0：基础颜色
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, texture);
+        glBindTexture(GL_TEXTURE_2D, textures[0]);
+
+        // 纹理单元 1：粗糙度
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, textures[1]);
+
+        // 纹理单元 2：金属度
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, textures[2]);
+
+        // 恢复默认激活的纹理单元
+        glActiveTexture(GL_TEXTURE0);
 
         nailong.draw();
         glfwSwapBuffers(window);
@@ -913,7 +1084,7 @@ int main() {
 
 } // cube 在这里析构，自动释放 VAO、VBO、EBO
 
-    glDeleteTextures(1, &texture);
+    glDeleteTextures(3, textures);
     glDeleteProgram(shader_program);
 
     glfwDestroyWindow(window);
