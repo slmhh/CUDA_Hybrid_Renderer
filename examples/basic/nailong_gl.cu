@@ -421,11 +421,8 @@ int main() {
     // 摄像机的世界空间位置
     uniform vec3 u_camera_position;
 
-    // 镜面反射强度
-    uniform float u_specular_strength;
-
-    // 高光指数，越大高光越集中
-    uniform float u_shininess;
+    // 圆周率，用于 BRDF 归一化
+    const float PI = 3.14159265358979323846;
 
     // 将线性 RGB 转换为 sRGB，供显示器显示
     vec3 linear_to_srgb(vec3 color) {
@@ -442,6 +439,184 @@ int main() {
             low,
             lessThanEqual(color, vec3(0.0031308))
         );
+    }
+
+    // GGX 法线分布函数（Normal Distribution Function）
+    // 描述微表面法线在半程向量 H 附近的分布密度
+    float ggx_distribution(
+        float NdotH,
+        float roughness
+    ) {
+        // 将感知粗糙度转换为 GGX 分布参数
+        float alpha = roughness * roughness;
+
+        // GGX 公式使用 alpha 的平方
+        float alpha_squared = alpha * alpha;
+
+        // 法线与半程向量夹角余弦的平方
+        float NdotH_squared = NdotH * NdotH;
+
+        // GGX 分母中的括号部分
+        float denominator =
+            NdotH_squared * (alpha_squared - 1.0)
+            + 1.0;
+
+        return alpha_squared /
+            (PI * denominator * denominator);
+    }
+
+    // Schlick 菲涅尔近似
+    // 根据观察方向和微表面法线之间的夹角计算反射率
+    vec3 fresnel_schlick(
+        float VdotH,
+        vec3 F0
+    ) {
+        // 防止浮点误差导致余弦值超出范围
+        float cosine = clamp(VdotH, 0.0, 1.0);
+
+        // 菲涅尔角度因子
+        float factor = pow(
+            1.0 - cosine,
+            5.0
+        );
+
+        // 在基础反射率 F0 和完全反射之间插值
+        return F0 + (vec3(1.0) - F0) * factor;
+    }
+
+    // GGX-Smith 单方向几何可见性函数
+    // NdotDirection 可以是 NdotV 或 NdotL
+    float ggx_smith_g1(
+        float NdotDirection,
+        float roughness
+    ) {
+        float alpha = roughness * roughness;
+        float alpha_squared = alpha * alpha;
+
+        float direction_squared =
+            NdotDirection * NdotDirection;
+
+        // 计算公式中的平方根部分
+        float root = sqrt(
+            alpha_squared
+            + (1.0 - alpha_squared)
+            * direction_squared
+        );
+
+        float denominator =
+            NdotDirection + root;
+
+        return (2.0 * NdotDirection)
+            / denominator;
+    }
+
+    // Smith 几何遮蔽函数
+    // 同时考虑入射光方向和观察方向的微表面遮挡
+    float ggx_geometry_smith(
+        float NdotV,
+        float NdotL,
+        float roughness
+    ) {
+        // 摄像机方向的可见性
+        float G_view =
+            ggx_smith_g1(NdotV, roughness);
+
+        // 光源方向的可见性
+        float G_light =
+            ggx_smith_g1(NdotL, roughness);
+
+        return G_view * G_light;
+    }
+
+ // Cook-Torrance 微表面 BRDF
+    // 输入方向均为世界空间中的单位向量
+    vec3 cook_torrance_brdf(
+        vec3 N,
+        vec3 V,
+        vec3 L,
+        vec3 base_color,
+        float metallic,
+        float roughness
+    ) {
+        // 法线与观察方向的夹角余弦
+        float NdotV = clamp(dot(N, V), 0.0, 1.0);
+
+        // 法线与光源方向的夹角余弦
+        float NdotL = clamp(dot(N, L), 0.0, 1.0);
+
+        // 光源或摄像机位于表面背面时，没有直接反射贡献
+        if (NdotV <= 0.0 || NdotL <= 0.0) {
+            return vec3(0.0);
+        }
+
+        // 防止两个方向接近完全相反时归一化零向量
+        vec3 half_sum = V + L;
+
+        if (dot(half_sum, half_sum) < 1e-10) {
+            return vec3(0.0);
+        }
+
+        // 半程向量
+        vec3 H = normalize(half_sum);
+
+        float NdotH = clamp(dot(N, H), 0.0, 1.0);
+        float VdotH = clamp(dot(V, H), 0.0, 1.0);
+
+        // 将材质参数限制在有效范围内
+        metallic = clamp(metallic, 0.0, 1.0);
+        roughness = clamp(roughness, 0.04, 1.0);
+
+        // ================= 基础反射率 =================
+
+        // 非金属使用默认的 4% 反射率
+        // 金属使用基础颜色作为反射率
+        vec3 F0 = mix(
+            vec3(0.04),
+            base_color,
+            metallic
+        );
+
+        // ================= 微表面模型 =================
+
+        // D：GGX 法线分布函数
+        float D = ggx_distribution(
+            NdotH,
+            roughness
+        );
+
+        // F：Schlick 菲涅尔反射
+        vec3 F = fresnel_schlick(
+            VdotH,
+            F0
+        );
+
+        // G：Smith 几何遮蔽
+        float G = ggx_geometry_smith(
+            NdotV,
+            NdotL,
+            roughness
+        );
+
+        // ================= 镜面反射 =================
+
+        float denominator =
+            4.0 * NdotV * NdotL;
+
+        vec3 specular =
+            (D * G * F) / denominator;
+
+        // ================= 漫反射 =================
+
+        // 剩余可参与漫反射的能量比例
+        vec3 kD =
+            (vec3(1.0) - F)
+            * (1.0 - metallic);
+
+        vec3 diffuse =
+            kD * base_color / PI;
+
+        // 返回完整 BRDF
+        return diffuse + specular;
     }
 
     void main() {
@@ -488,6 +663,10 @@ int main() {
             return;
         }
 
+        // 测试
+        // roughness = 0.3;
+        // metallic = 1.0;
+
         // N：表面单位法线
         vec3 N = normalize(v_world_normal);
 
@@ -499,48 +678,39 @@ int main() {
             u_camera_position - v_world_position
         );
 
-        // ================= 环境光 =================
+        // ================= Cook-Torrance PBR =================
+        // 当前片段的 BRDF
+        vec3 brdf = cook_torrance_brdf(
+            N,
+            V,
+            L,
+            base_color,
+            metallic,
+            roughness
+        );
 
-        vec3 ambient =
-            base_color * u_ambient_color;
-
-        // ================= 漫反射 =================
-
+        // 光源方向与表面法线之间的夹角余弦
         float NdotL = max(dot(N, L), 0.0);
 
-        vec3 diffuse =
-            base_color * u_light_color * NdotL;
+        // ================= 直接光照 =================
 
-        // ================= 镜面反射 =================
+        // BRDF × 入射光强度 × 投影余弦
+        vec3 direct_light =
+            brdf * u_light_color * NdotL;
 
-        vec3 specular = vec3(0.0);
+        // ================= 环境光 =================
 
-        // 只在朝向光源和摄像机的表面计算高光
-        if (NdotL > 0.0 && dot(N, V) > 0.0) {
-
-            // 半程向量
-            vec3 H = normalize(L + V);
-
-            // 法线与半程向量的夹角余弦
-            float NdotH = max(dot(N, H), 0.0);
-
-            // Blinn-Phong 高光因子
-            float specular_factor = pow(
-                NdotH,
-                u_shininess
-            );
-
-            // 镜面反射颜色
-            specular =
-                u_light_color
-                * u_specular_strength
-                * specular_factor;
-        }
+        // 暂时使用常量环境光近似间接漫反射
+        // 金属材质的漫反射贡献较少
+        vec3 ambient =
+            base_color
+            * u_ambient_color
+            * (1.0 - metallic);
 
         // ================= 光照合成 =================
 
         vec3 final_color =
-            ambient + diffuse + specular;
+            ambient + direct_light;
 
         // 线性空间转换回 sRGB
         out_color = vec4(
@@ -633,11 +803,15 @@ int main() {
         1.0f
     );
 
+    // PBR 方向光强度
+    // 漫反射 BRDF 包含 1/PI，因此提高入射光强度
+    constexpr float light_intensity = 3.0f;
+
     // 略带暖色的方向光
     const math3d::vec3 light_color(
-        1.0f,
-        0.95f,
-        0.9f
+        1.0f * light_intensity,
+        0.95f * light_intensity,
+        0.9f * light_intensity
     );
 
     // 环境光，用于近似间接光照
@@ -646,12 +820,6 @@ int main() {
         0.25f,
         0.25f
     );
-
-    // 镜面反射强度，控制高光亮度
-    constexpr float specular_strength = 0.35f;
-
-    // 高光指数，控制高光的集中程度
-    constexpr float shininess = 64.0f;
 
     // 获取光照 uniform 的位置
     const GLint light_direction_location =
@@ -679,20 +847,6 @@ int main() {
             "u_camera_position"
         );
 
-    // 镜面反射强度
-    const GLint specular_strength_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_specular_strength"
-        );
-
-    // 高光指数
-    const GLint shininess_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_shininess"
-        );
-
     // 上传方向光方向
     glUniform3f(
         light_direction_location,
@@ -716,19 +870,6 @@ int main() {
         ambient_color.y,
         ambient_color.z
     );
-
-    // 上传镜面反射强度
-    glUniform1f(
-        specular_strength_location,
-        specular_strength
-    );
-
-    // 上传高光指数
-    glUniform1f(
-        shininess_location,
-        shininess
-    );
-
 
     // 初始相机位于奶龙前方略偏上的位置
     const orbit_camera initial_camera(
@@ -868,7 +1009,7 @@ int main() {
 
     // 各模式对应的名称
     const char* debug_mode_names[] = {
-        "Blinn-Phong",
+        "Cook-Torrance GGX",
         "Base Color",
         "Roughness",
         "Metallic"
