@@ -4,9 +4,15 @@
 #include <GL/glew.h>
 #include <cstddef>
 
-struct gl_vertex{
-    float x,y,z;
-    float u,v; 
+// OpenGL 光栅化顶点格式
+struct gl_vertex {
+    float x, y, z;      // 顶点位置
+    float u, v;         // 纹理坐标
+
+    // 顶点法线，用于光照计算
+    float nx = 0.0f;
+    float ny = 0.0f;
+    float nz = 0.0f;
 };
 
 class gl_mesh{
@@ -70,12 +76,26 @@ class gl_mesh{
             );
             glEnableVertexAttribArray(1);
 
+            // location = 2：顶点法线
+            glVertexAttribPointer(
+                2,                      // 着色器属性编号
+                3,                      // nx、ny、nz
+                GL_FLOAT,
+                GL_FALSE,
+                sizeof(gl_vertex),      // 每个顶点的字节数
+                reinterpret_cast<void*>(
+                    offsetof(gl_vertex, nx)
+                )
+            );
+
+            glEnableVertexAttribArray(2);
+
             glBindVertexArray(0);
             glBindBuffer(GL_ARRAY_BUFFER,0);
         }
 
         gl_mesh(const gl_mesh&) = delete;
-        gl_mesh operator=(const gl_mesh&) = delete;
+        gl_mesh& operator=(const gl_mesh&) = delete;
 
         void draw() const{
             glBindVertexArray(vao_);
