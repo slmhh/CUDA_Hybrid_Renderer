@@ -10,6 +10,7 @@
 // OpenGL Mesh
 #include "../../src/rendering/rasterizer/gl_mesh.hpp"
 #include "../../src/rendering/rasterizer/gl_hdr_framebuffer.hpp"
+#include "../../src/rendering/rasterizer/gl_primitives.hpp"
 
 // 复用之前的 OBJ 加载器
 #include "../../src/gpu/cuda/useful.cuh"
@@ -469,6 +470,18 @@ int main() {
     // 金属度
     uniform sampler2D u_metallic_texture;
 
+    // 是否使用 PBR 材质贴图
+    uniform bool u_use_textures;
+
+    // 无贴图物体使用的线性基础颜色
+    uniform vec3 u_base_color;
+
+    // 无贴图物体的粗糙度
+    uniform float u_roughness;
+
+    // 无贴图物体的金属度
+    uniform float u_metallic;
+
     // 材质调试显示模式
     // 0：正常光照
     // 1：基础颜色
@@ -670,19 +683,30 @@ int main() {
     }
 
     void main() {
-        // ================= 材质属性采样 =================
+        // ================= 获取材质属性 =================
+        vec3 base_color;
+        float roughness;
+        float metallic;
 
-        // 基础颜色，OpenGL 自动执行 sRGB -> Linear
-        vec3 base_color =
-            texture(u_base_color_texture, v_uv).rgb;
+        if (u_use_textures) {
 
-        // 粗糙度，直接读取线性 R 通道
-        float roughness =
-            texture(u_roughness_texture, v_uv).r;
+            // 从 PBR 贴图中获取材质属性
+            base_color =
+                texture(u_base_color_texture, v_uv).rgb;
 
-        // 金属度，直接读取线性 R 通道
-        float metallic =
-            texture(u_metallic_texture, v_uv).r;
+            roughness =
+                texture(u_roughness_texture, v_uv).r;
+
+            metallic =
+                texture(u_metallic_texture, v_uv).r;
+        }
+        else {
+
+            // 使用 CPU 上传的固定材质参数
+            base_color = u_base_color;
+            roughness = u_roughness;
+            metallic = u_metallic;
+        }
 
         // ================= 材质调试视图 =================
 
@@ -1000,20 +1024,45 @@ int main() {
         ambient_color.z
     );
 
-    // 初始相机位于奶龙前方略偏上的位置
+    // 与 CUDA 离线路径追踪使用相同的初始相机参数
     const orbit_camera initial_camera(
-        math3d::vec3(2.0f, 0.8f, 3.0f),
-        math3d::vec3(0.0f, 0.0f, 0.0f)
+        math3d::vec3(4.0f, 3.0f, 6.0f),
+        math3d::vec3(0.0f, -0.25f, 0.0f)
     );
 
     // 实际参与交互的相机
     orbit_camera cam = initial_camera;
 
     // 垂直视场角，平移与投影矩阵共用
-    const float fov_y = math3d::radians(45.0f);
+    const float fov_y = math3d::radians(38.0f);
 
     // 获取模型矩阵在着色器中的 uniform 位置
     const GLint model_location = glGetUniformLocation(shader_program, "u_model");
+
+    // ================= 材质参数位置 =================
+    const GLint use_textures_location =
+        glGetUniformLocation(
+            shader_program,
+            "u_use_textures"
+        );
+
+    const GLint base_color_location =
+        glGetUniformLocation(
+            shader_program,
+            "u_base_color"
+        );
+
+    const GLint roughness_location =
+        glGetUniformLocation(
+            shader_program,
+            "u_roughness"
+        );
+
+    const GLint metallic_location =
+        glGetUniformLocation(
+            shader_program,
+            "u_metallic"
+        );
 
     const GLint view_location =
         glGetUniformLocation(shader_program, "u_view");
@@ -1054,11 +1103,13 @@ int main() {
     std::vector<gl_vertex> vertices;
     std::vector<unsigned int> indices;
 
+    // 场景地面高度
+    constexpr float ground_y = -1.05f;
     if (!load_gl_obj(
             obj_path,
-            2.0f,   // 模型目标高度
-            -1.0f,  // 模型底部高度
-            34.0f,  // 模型朝向
+            1.8f,       // 模型高度
+            ground_y,   // 模型底部高度
+            34.0f,      // 模型朝向
             vertices,
             indices
         )) {
@@ -1177,6 +1228,66 @@ int main() {
         indices.data(),
         indices.size()
     );
+
+    // 创建地面 Mesh
+    gl_mesh ground = make_gl_plane();
+
+    // 创建单位球 Mesh
+    // 后续三个不同材质的球共用这一份几何数据
+    gl_mesh sphere = make_gl_uv_sphere();
+
+    // 绘制使用固定 PBR 材质参数的物体
+    // 调用前需要确保当前激活的是场景 PBR Shader
+    auto draw_solid_object = [&](
+        const gl_mesh& geometry,
+        const math3d::vec3& position,
+        const math3d::vec3& scale,
+        const math3d::vec3& base_color,
+        float roughness,
+        float metallic
+    ) {
+        // 构建物体独立的模型矩阵
+        const math3d::mat4 object_model =
+            math3d::translate(position)
+            * math3d::scale(scale);
+
+        // 上传当前物体的模型矩阵
+        glUniformMatrix4fv(
+            model_location,
+            1,
+            GL_FALSE,
+            &object_model.m[0][0]
+        );
+
+        // 当前物体使用固定材质参数
+        glUniform1i(
+            use_textures_location,
+            GL_FALSE
+        );
+
+        // 上传基础颜色，输入值为线性 RGB
+        glUniform3f(
+            base_color_location,
+            base_color.x,
+            base_color.y,
+            base_color.z
+        );
+
+        // 上传粗糙度
+        glUniform1f(
+            roughness_location,
+            roughness
+        );
+
+        // 上传金属度
+        glUniform1f(
+            metallic_location,
+            metallic
+        );
+
+        // 执行绘制
+        geometry.draw();
+    };
 
     // ================= 模型变换参数 =================
     // 模型在世界空间中的位置
@@ -1472,8 +1583,78 @@ int main() {
         // 恢复默认激活的纹理单元
         glActiveTexture(GL_TEXTURE0);
 
-        // 绘制奶龙模型，结果进入 HDR 浮点纹理
+        // ================= 绘制奶龙 =================
+        // 奶龙使用三张 PBR 材质贴图
+        glUniform1i(
+            use_textures_location,
+            GL_TRUE
+        );
+
         nailong.draw();
+
+        // ================= 绘制地面 =================
+        // 原始地面边长为 2
+        // 放大 8 倍后，实际边长为 16
+        draw_solid_object(
+            ground,
+
+            // 世界空间位置
+            math3d::vec3(0.0f, ground_y, 0.0f),
+
+            // 缩放比例
+            math3d::vec3(8.0f, 1.0f, 8.0f),
+
+            // 浅灰色地面
+            math3d::vec3(0.45f, 0.48f, 0.52f),
+
+            0.85f,  // 粗糙度
+            0.0f    // 金属度
+        );
+
+        // ================= 左侧金属球 =================
+        draw_solid_object(
+            sphere,
+
+            // 球心位置
+            math3d::vec3(-2.25f, -0.60f, 0.0f),
+
+            // 半径 0.45
+            math3d::vec3(0.45f, 0.45f, 0.45f),
+
+            // 银灰色金属
+            math3d::vec3(0.72f, 0.82f, 0.95f),
+
+            0.30f,  // 较低粗糙度
+            1.0f    // 完全金属
+        );
+        // ================= 前方绿色球 =================
+
+        draw_solid_object(
+            sphere,
+
+            math3d::vec3(0.0f, -0.68f, 2.0f),
+
+            math3d::vec3(0.37f, 0.37f, 0.37f),
+
+            math3d::vec3(0.22f, 0.65f, 0.30f),
+
+            0.90f,  // 高粗糙度
+            0.0f    // 非金属
+        );
+        // ================= 右侧光滑材质球 =================
+
+        draw_solid_object(
+            sphere,
+
+            math3d::vec3(2.10f, -0.72f, 0.20f),
+
+            math3d::vec3(0.33f, 0.33f, 0.33f),
+
+            math3d::vec3(0.90f, 0.20f, 0.08f),
+
+            0.18f,  // 光滑表面
+            0.0f    // 非金属
+        );
 
         // ==============================================
         // Pass 2：后处理
