@@ -159,6 +159,9 @@ bool input::map_key(int glfw_key,key_code& out){
         case GLFW_KEY_S:        out = key_code::S;      return true;
         case GLFW_KEY_D:        out = key_code::D;      return true;
         case GLFW_KEY_R:        out = key_code::R;      return true;
+        case GLFW_KEY_T:        out = key_code::T;      return true;
+        case GLFW_KEY_UP:       out = key_code::UP;     return true;
+        case GLFW_KEY_DOWN:     out = key_code::DOWN;   return true;
         default:                return false;
     }
 }
