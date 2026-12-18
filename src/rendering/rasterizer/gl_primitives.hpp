@@ -37,7 +37,7 @@ inline gl_mesh make_gl_uv_sphere(){
     std::vector<unsigned int> indices;
     
     vertices.reserve((stacks + 1) * (sectors + 1));
-    indices.reserve((6 * sectors * (stacks + 1)));  // 跳过两极
+    indices.reserve((6 * sectors * (stacks - 1)));  // 跳过两极
 
     // ================= 生成球面顶点 =================
     for(int i = 0;i <= stacks;i++){
@@ -58,7 +58,7 @@ inline gl_mesh make_gl_uv_sphere(){
             vertices.push_back({
                 x,y,z,      // 顶点坐标
                 u,v,        // UV坐标
-                x,y,z       // 单位求的顶点法线
+                x,y,z       // 单位球的顶点法线
             });
         }
     }

@@ -15,9 +15,12 @@ enum class key_code : size_t {
     D,
     Q,
     E,
+    T,
+    V,
     UP,
     DOWN,
-    T,
+    LEFT,
+    RIGHT,
     count
 };
 

@@ -6,6 +6,7 @@
 #include "../../src/core/input.hpp"
 #include "../../src/core/math3d.hpp"
 #include "../../src/core/orbit_camera.hpp"
+#include "../../src/core/frame_stats.hpp"
 
 // OpenGL Mesh
 #include "../../src/rendering/rasterizer/gl_mesh.hpp"
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <vector>
 #include <string>
+#include <cmath>
 
 // 将已有的 CPU Mesh 转换为 OpenGL 所需的顶点和索引格式
 static void convert_to_gl_mesh_data(
@@ -385,7 +387,10 @@ int main() {
         return 1;
     }
 
-    glfwSwapInterval(1);
+    // 默认启用垂直同步
+    bool vsync_enabled = true;
+
+    glfwSwapInterval(vsync_enabled ? 1 : 0);
     glfwSetFramebufferSizeCallback(window, on_framebuffer_resize);
 
     int framebuffer_width = 0;
@@ -1236,6 +1241,24 @@ int main() {
     // 后续三个不同材质的球共用这一份几何数据
     gl_mesh sphere = make_gl_uv_sphere();
 
+    // 当前帧提交的场景三角形数量
+    size_t scene_triangle_count = 0;
+
+    // 当前帧 OpenGL 绘制调用次数
+    unsigned int draw_call_count = 0;
+
+    // 统一执行场景 Mesh 绘制和统计
+    auto draw_scene_mesh = [&](const gl_mesh& geometry) {
+
+        geometry.draw();
+
+        // 统计本次绘制提交的三角形
+        scene_triangle_count += geometry.triangle_count();
+
+        // 统计一次 Draw Call
+        ++draw_call_count;
+    };
+
     // 绘制使用固定 PBR 材质参数的物体
     // 调用前需要确保当前激活的是场景 PBR Shader
     auto draw_solid_object = [&](
@@ -1285,8 +1308,8 @@ int main() {
             metallic
         );
 
-        // 执行绘制
-        geometry.draw();
+        // 执行绘制并统计三角形和 Draw Call
+        draw_scene_mesh(geometry);
     };
 
     // ================= 模型变换参数 =================
@@ -1308,6 +1331,8 @@ int main() {
 
     // 上一帧的时间，用于计算帧时间
     double last_time = glfwGetTime();
+    // 实时 FPS 和平均帧耗时统计
+    frame_stats stats(last_time);
     // 当前材质调试模式
     int debug_mode = 0;
 
@@ -1345,6 +1370,24 @@ int main() {
         );
 
         last_time = current_time;
+
+        // V 键切换垂直同步
+        if (frame.was_key_pressed(key_code::V)) {
+
+            vsync_enabled = !vsync_enabled;
+
+            glfwSwapInterval(
+                vsync_enabled ? 1 : 0
+            );
+
+            // 切换同步模式后，重新开始帧率统计
+            stats.reset(glfwGetTime());
+
+            std::printf(
+                "VSync: %s\n",
+                vsync_enabled ? "ON" : "OFF"
+            );
+        }
 
         // ================= HDR 曝光控制 =================
 
@@ -1433,6 +1476,46 @@ int main() {
                 model_rotation_y -= rotate_step;
             }
 
+            // ================= 模型缩放 =================
+
+            // 每秒缩放一倍所对应的指数速度
+            constexpr float scale_speed = 1.0f;
+
+            // 缩放方向
+            float scale_direction = 0.0f;
+
+            // 左方向键缩小
+            if (frame.is_key_down(key_code::LEFT)) {
+                scale_direction -= 1.0f;
+            }
+
+            // 右方向键放大
+            if (frame.is_key_down(key_code::RIGHT)) {
+                scale_direction += 1.0f;
+            }
+
+            if (scale_direction != 0.0f) {
+
+                // 指数缩放，保持不同帧率下的缩放速度一致
+                const float factor = std::exp2(
+                    scale_direction * scale_speed * delta_time
+                );
+
+                // 限制模型缩放范围
+                const float new_scale = std::clamp(
+                    model_scale.x * factor,
+                    0.1f,
+                    5.0f
+                );
+
+                // 三个轴等比例缩放，避免模型变形
+                model_scale = math3d::vec3(
+                    new_scale,
+                    new_scale,
+                    new_scale
+                );
+            }
+
             // 左键拖动：旋转相机
             if (frame.is_mouse_down(mouse_button::LEFT)
                 && !frame.was_mouse_pressed(mouse_button::LEFT)) {
@@ -1461,9 +1544,15 @@ int main() {
             &current_fb_height
         );
 
-        // 最小化时尺寸可能为0，跳过渲染避免除零
-        if(current_fb_width <= 0 || current_fb_height <= 0){
+        // 最小化时暂停渲染和性能统计
+        if (current_fb_width <= 0 || current_fb_height <= 0) {
+
             glfwWaitEventsTimeout(0.1);
+
+            // 避免将最小化等待时间计入正常渲染帧率
+            last_time = glfwGetTime();
+            stats.reset(last_time);
+
             continue;
         }
 
@@ -1480,18 +1569,39 @@ int main() {
             static_cast<float>(current_fb_width)
             / static_cast<float>(current_fb_height);
 
-        // 平移矩阵
-        const math3d::mat4 translation = math3d::translate(model_position);
+        // ================= 奶龙模型变换 =================
 
-        // 旋转矩阵
-        const math3d::mat4 rotation = math3d::rotate_y(model_rotation_y);
+        // 模型整体平移
+        const math3d::mat4 translation =
+            math3d::translate(model_position);
 
-        // 缩放矩阵
-        const math3d::mat4 scaling = math3d::scale(model_scale);
+        // 绕 Y 轴旋转
+        const math3d::mat4 rotation =
+            math3d::rotate_y(model_rotation_y);
 
-        // 组合为最终模型矩阵
-        // 对顶点的实际作用顺序：缩放 -> 旋转 -> 平移
-        const math3d::mat4 model = translation * rotation * scaling;
+        // 等比例缩放
+        const math3d::mat4 scaling =
+            math3d::scale(model_scale);
+
+        // 将模型脚底移动到坐标原点
+        const math3d::mat4 to_origin =
+            math3d::translate(
+                math3d::vec3(0.0f, -ground_y, 0.0f)
+            );
+
+        // 将模型脚底恢复到原来的高度
+        const math3d::mat4 from_origin =
+            math3d::translate(
+                math3d::vec3(0.0f, ground_y, 0.0f)
+            );
+
+        // 围绕模型脚底进行旋转和缩放
+        const math3d::mat4 model =
+            translation
+            * from_origin
+            * rotation
+            * scaling
+            * to_origin;
 
         // 每一帧根据最新相机状态生成视图矩阵
         const math3d::mat4 view = cam.view_matrix();
@@ -1509,6 +1619,10 @@ int main() {
         // Pass 1：场景渲染
         // 将线性 PBR 光照结果写入 HDR 帧缓冲
         // ==============================================
+
+        // 每帧重新统计，避免跨帧累加
+        scene_triangle_count = 0;
+        draw_call_count = 0;
 
         hdr_buffer.bind();
 
@@ -1590,7 +1704,7 @@ int main() {
             GL_TRUE
         );
 
-        nailong.draw();
+        draw_scene_mesh(nailong);
 
         // ================= 绘制地面 =================
         // 原始地面边长为 2
@@ -1714,12 +1828,58 @@ int main() {
             3
         );
 
+        // 全屏后处理也属于一次 Draw Call
+        ++draw_call_count;
+
         glBindVertexArray(0);
 
         glBindTexture(GL_TEXTURE_2D, 0);
 
         // 将最终结果显示到窗口
         glfwSwapBuffers(window);
+
+        // ================= 实时性能统计 =================
+
+        // 每完成一帧更新计数，每 0.5 秒刷新一次标题
+        if (stats.update(glfwGetTime())) {
+
+            char title[512] = {};
+
+            std::snprintf(
+                title,
+                sizeof(title),
+
+                "CUDA Hybrid Renderer | %s | %dx%d"
+                " | %.1f FPS | %.2f ms"
+                " | %zu Tris | %u Draws"
+                " | EV %.1f | TM %s | VSync %s",
+
+                // 当前显示模式
+                debug_mode_names[debug_mode],
+
+                // 实际帧缓冲分辨率
+                current_fb_width,
+                current_fb_height,
+
+                // 平均 FPS 和帧耗时
+                stats.fps(),
+                stats.frame_time_ms(),
+
+                // 场景几何复杂度
+                scene_triangle_count,
+                draw_call_count,
+
+                // 后处理状态
+                exposure_ev,
+                tone_mapping_enabled ? "ON" : "OFF",
+
+                // 垂直同步设置
+                vsync_enabled ? "ON" : "OFF"
+            );
+
+            // 更新 GLFW 窗口标题
+            glfwSetWindowTitle(window, title);
+        }
     }
     // 主循环结束，释放全屏三角形的 VAO
     glDeleteVertexArrays(1, &fullscreen_vao);

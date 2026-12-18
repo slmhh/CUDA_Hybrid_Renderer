@@ -96,6 +96,14 @@ class gl_mesh{
         gl_mesh(const gl_mesh&) = delete;
         gl_mesh& operator=(const gl_mesh&) = delete;
 
+        size_t triangle_count() const {
+            return static_cast<size_t>(index_count_) / 3;
+        }
+
+        size_t index_count() const {
+            return static_cast<size_t>(index_count_);
+        }
+
         void draw() const{
             glBindVertexArray(vao_);
             glDrawElements(
