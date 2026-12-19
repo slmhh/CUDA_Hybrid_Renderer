@@ -2,6 +2,7 @@
 #define MATERIAL_CUH
 
 #include"../gpu/cuda/useful.cuh"
+#include "../rendering/color_space.cuh"
 
 enum MaterialType{
     LAMBERTIAN = 0,
@@ -366,17 +367,6 @@ __device__ inline float srgb_to_liner(float c){
         return c / 12.92f;
     }
     return powf((c + 0.055f) / 1.055f,2.4f);
-}
-
-// 把线性光照值编码为显示器使用的 sRGB 值。
-__device__ inline float linear_to_srgb(float c){
-    c = fmaxf(c,0.0f);
-
-    if(c <= 0.0031308f){
-        return 12.92f * c;
-    }
-
-    return 1.055 * powf(c,1.0f / 2.4f) - 0.055f;
 }
 
 // 双线性过滤,对指定的 RGBA 通道读取周围四个像素，再按横向、纵向距离加权

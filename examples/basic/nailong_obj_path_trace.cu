@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include <algorithm>
+#include <cmath>
 
 namespace nailong_scene_config {
 struct point3_values {
@@ -332,6 +334,42 @@ static bool build_nailong_scene(
     return true;
 }
 
+static void print_hdr_stats(const std::vector<float3>& pixels){
+    float max_value = 0.0f;
+    size_t hdr_pixel_count = 0;
+    size_t invalid_pixel_count = 0;
+    
+    for(const float3& pixel : pixels){
+        if(!std::isfinite(pixel.x) || !std::isfinite(pixel.y) || !std::isfinite(pixel.z)){
+            invalid_pixel_count++;
+            continue;
+        }
+
+        const float pixel_max = std::max({pixel.x,pixel.y,pixel.z});
+        max_value = std::max(max_value,pixel_max);
+
+        if(pixel_max > 1.0f){
+            hdr_pixel_count++;
+        }
+    }
+
+        std::printf(
+        "HDR maximum channel value: %.4f\n",
+        max_value
+    );
+
+    std::printf(
+        "HDR pixels above 1.0: %zu / %zu\n",
+        hdr_pixel_count,
+        pixels.size()
+    );
+
+    std::printf(
+        "Invalid pixels: %zu\n",
+        invalid_pixel_count
+    );
+}
+
 int main() {
     const auto start_time = std::chrono::steady_clock::now();
     // 加载图片
@@ -515,6 +553,8 @@ int main() {
     }
 
     const std::string output_path = nailong_scene_config::output_image_path;
+    // 检查 CUDA 路径追踪输出的 HDR 数据
+    print_hdr_stats(host_output);
 
     if (!write_ppm(output_path, host_output, width, height)) {
         std::fprintf(stderr, "Could not write PPM file: %s\n",output_path.c_str());

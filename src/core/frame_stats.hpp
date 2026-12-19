@@ -17,7 +17,7 @@ class frame_stats{
             }
 
             fps_ = static_cast<double>(frame_count_) / elapsed;
-            frame_time_ms_ = 1000.0 / frame_count_;
+            frame_time_ms_ = elapsed * 1000.0 / frame_count_;
 
             frame_count_ = 0;
             start_time_ = current_time;

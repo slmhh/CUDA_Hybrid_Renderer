@@ -40,16 +40,14 @@ __global__ void render_mesh(
         );
     }
 
-    // 对样本取平均，再进行 gamma 2.0 校正，映射到 [0,1] 显示范围。
-    const float scale = 1.0f / cam.samples_per_pixel;
-    const float red = linear_to_srgb(pixel_color.x * scale);
-    const float green = linear_to_srgb(pixel_color.y * scale);
-    const float blue = linear_to_srgb(pixel_color.z * scale);
+    // ================= 输出线性 HDR 颜色 =================
+    // 每个像素的多次路径追踪结果取平均
+    const float inv_spp = 1.0f / cam.samples_per_pixel;
 
     output[pixel_index] = make_float3(
-        fminf(red, 0.999f),
-        fminf(green, 0.999f),
-        fminf(blue, 0.999f)
+        pixel_color.x * inv_spp,
+        pixel_color.y * inv_spp,
+        pixel_color.z * inv_spp
     );
 }
 
