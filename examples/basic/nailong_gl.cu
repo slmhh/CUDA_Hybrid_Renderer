@@ -12,6 +12,7 @@
 #include "../../src/rendering/rasterizer/gl_mesh.hpp"
 #include "../../src/rendering/rasterizer/gl_hdr_framebuffer.hpp"
 #include "../../src/rendering/rasterizer/gl_primitives.hpp"
+#include "../../src/rendering/rasterizer/gl_image_texture.hpp"
 
 // 复用之前的 OBJ 加载器
 #include "../../src/gpu/cuda/useful.cuh"
@@ -1215,6 +1216,60 @@ int main() {
     // HDR 离屏渲染目标
     gl_hdr_framebuffer hdr_buffer;
 
+    // ================= HDR 纹理上传测试 =================
+
+    // 用于显示 CPU 上传图像的 OpenGL 纹理
+    gl_image_texture uploaded_texture;
+
+    // 测试图像分辨率
+    constexpr int test_width = 1280;
+    constexpr int test_height = 720;
+
+    // CPU 生成的 RGB 浮点图像
+    std::vector<float3> test_pixels(
+        static_cast<size_t>(test_width) * test_height
+    );
+
+    // 生成一张线性 HDR 渐变测试图
+    for (int y = 0; y < test_height; ++y) {
+
+        for (int x = 0; x < test_width; ++x) {
+
+            // 当前像素的一维索引
+            const size_t index =
+                static_cast<size_t>(y) * test_width + x;
+
+            // 归一化水平和垂直坐标
+            const float u =
+                static_cast<float>(x) / (test_width - 1);
+
+            const float v =
+                static_cast<float>(y) / (test_height - 1);
+
+            // 红色从左向右增强，最大值为 4
+            // 绿色从下向上增强，最大值为 4
+            // 蓝色保持固定
+            test_pixels[index] = make_float3(
+                4.0f * u,
+                4.0f * v,
+                0.1f
+            );
+        }
+    }
+
+    // 将 CPU 图像上传到 OpenGL 浮点纹理
+    if (!uploaded_texture.upload(
+            test_pixels.data(),
+            test_width,
+            test_height
+        )) {
+
+        std::fprintf(
+            stderr,
+            "HDR texture upload failed.\n"
+        );
+    }
+
     // 全屏三角形需要一个有效的 VAO
     // 顶点位置由 gl_VertexID 生成，无需 VBO
     GLuint fullscreen_vao = 0;
@@ -1811,13 +1866,16 @@ int main() {
             debug_mode
         );
 
-        // 将第一遍渲染生成的 HDR 纹理绑定到纹理单元 0
-        glActiveTexture(GL_TEXTURE0);
+        // // 将第一遍渲染生成的 HDR 纹理绑定到纹理单元 0
+        // glActiveTexture(GL_TEXTURE0);
 
-        glBindTexture(
-            GL_TEXTURE_2D,
-            hdr_buffer.color_texture()
-        );
+        // glBindTexture(
+        //     GL_TEXTURE_2D,
+        //     hdr_buffer.color_texture()
+        // );
+
+        // 测试 CPU 上传的 HDR 图像
+        uploaded_texture.bind(0);
 
         // 绘制全屏三角形
         glBindVertexArray(fullscreen_vao);
