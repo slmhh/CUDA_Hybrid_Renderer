@@ -3,6 +3,7 @@
 
 #include"camera.cuh"
 #include"../../geometry/hittable_list.cuh"
+#include "../../gpu/cuda/device_framebuffer.cuh"
 
 #include <cuda_runtime.h>
 #include <curand_kernel.h>
@@ -56,67 +57,48 @@ inline bool render_path_trace(
     const hittable_list& world,
     const sphere_light& area_light,
     unsigned long long seed,
-    std::vector<float3>& host_output,
+    device_framebuffer& framebuffer,
     std::string& error_message
 ){
     if(cam.image_width <= 0 ||
         cam.image_height <= 0 ||
-        cam.samples_per_pixel <= 0){
+        cam.samples_per_pixel <= 0 ||
+        cam.max_depth <= 0){
         error_message = "Invalid camera render settings.";
         return false;
     }
 
     const int width = cam.image_width;
     const int height = cam.image_height;
-    const size_t pixel_count = static_cast<size_t>(width) * height;
-    const size_t image_bytes = pixel_count * sizeof(float3);
 
-    host_output.resize(pixel_count);
-
-    float3* device_output = nullptr;
-    cudaError_t error = cudaMalloc(&device_output,image_bytes);
-
-    if(error != cudaSuccess){
-        error_message = std::string("cudaMalloc failed: ") + cudaGetErrorString(error);
+    if(!framebuffer.resize(width,height,error_message)){
         return false;
     }
 
     constexpr int block_size = 16;
-    const dim3 block(block_size, block_size);
+    const dim3 block(block_size,block_size);
+
     const dim3 grid(
         (width + block_size - 1) / block_size,
         (height + block_size - 1) / block_size
     );
 
-    render_mesh<<<grid, block>>>(
-        device_output,
+    render_mesh<<<grid,block>>>(
+        framebuffer.data(),
         cam,
         world,
         area_light,
         seed
     );
 
-    error = cudaGetLastError();
+    cudaError_t error = cudaDeviceSynchronize();
+
     if(error != cudaSuccess){
-        error_message = std::string("CUDA lunch failed: ") + cudaGetErrorString(error);
-    }
-    error = cudaDeviceSynchronize();
-    if(error != cudaSuccess){
-        error_message = std::string("CUDA execution error: ") + cudaGetErrorString(error);
-    }
-    error = cudaMemcpy(
-        host_output.data(),
-        device_output,
-        image_bytes,
-        cudaMemcpyDeviceToHost
-    );
-    
-    if(error != cudaSuccess){
-        error_message = std::string("CUDA rendering failed: ") + cudaGetErrorString(error);
+        error_message = std::string("CUDA kernel lauch failed: ")
+                      + cudaGetErrorString(error);
         return false;
     }
 
-    cudaFree(device_output);
     error_message.clear();
     return true;
 }

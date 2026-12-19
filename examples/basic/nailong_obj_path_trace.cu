@@ -7,6 +7,7 @@
 #include "../../src/gpu/cuda/device_scene.cuh"
 #include "../../src/rendering/image_writer.cuh"
 #include "../../src/rendering/path_tracer/renderer.cuh"
+#include "../../src/gpu/cuda/device_framebuffer.cuh"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "../../src/loading/texture_loader.cuh"
@@ -537,18 +538,48 @@ int main() {
     const int width = cam.image_width;
     const int height = cam.image_height;
     
+    // GPU 渲染输出缓冲区
+    device_framebuffer framebuffer;
+
+    // CPU 图像缓冲区
     std::vector<float3> host_output;
+
+    // 渲染及传输错误信息
     std::string render_error;
 
     if (!render_path_trace(
-            cam,
-            world,
-            area_light,
-            nailong_scene_config::random_seed,
+        cam,
+        world,
+        area_light,
+        nailong_scene_config::random_seed,
+        framebuffer,
+        render_error
+    )) {
+        std::fprintf(stderr, "Rendering failed: %s\n", render_error.c_str());
+        return 1;
+    }
+
+        // 输出 GPU Framebuffer 的显存占用
+    std::printf(
+        "CUDA Framebuffer: %d x %d, %.2f MiB\n",
+        framebuffer.width(),
+        framebuffer.height(),
+        static_cast<double>(framebuffer.size_bytes())
+            / (1024.0 * 1024.0)
+    );
+
+    // 将 CUDA 渲染结果从 GPU 下载到 CPU
+    if (!framebuffer.download(
             host_output,
             render_error
         )) {
-        std::fprintf(stderr, "Rendering failed: %s\n", render_error.c_str());
+
+        std::fprintf(
+            stderr,
+            "Download failed: %s\n",
+            render_error.c_str()
+        );
+
         return 1;
     }
 
