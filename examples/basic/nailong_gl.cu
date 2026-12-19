@@ -13,6 +13,8 @@
 #include "../../src/rendering/rasterizer/gl_hdr_framebuffer.hpp"
 #include "../../src/rendering/rasterizer/gl_primitives.hpp"
 #include "../../src/rendering/rasterizer/gl_image_texture.hpp"
+#include "../../src/rendering/rasterizer/gl_shader.hpp"
+#include "../../src/rendering/rasterizer/gl_post_process.hpp"
 
 // 复用之前的 OBJ 加载器
 #include "../../src/gpu/cuda/useful.cuh"
@@ -258,91 +260,6 @@ static void on_framebuffer_resize(
     int height
 ) {
     glViewport(0, 0, width, height);
-}
-
-static GLuint compile_shader(GLenum type, const char* source) {
-    const GLuint shader = glCreateShader(type);
-    glShaderSource(shader, 1, &source, nullptr);
-    glCompileShader(shader);
-
-    GLint success = GL_FALSE;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
-
-    if (success == GL_FALSE) {
-        char log[512] = {};
-        glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Shader compilation failed:\n%s\n", log);
-        glDeleteShader(shader);
-        return 0;
-    }
-
-    return shader;
-}
-
-// 编译并链接一组顶点着色器和片段着色器
-static GLuint create_shader_program(
-    const char* vertex_source,
-    const char* fragment_source
-) {
-    const GLuint vertex_shader =
-        compile_shader(GL_VERTEX_SHADER, vertex_source);
-
-    const GLuint fragment_shader =
-        compile_shader(GL_FRAGMENT_SHADER, fragment_source);
-
-    if (vertex_shader == 0 || fragment_shader == 0) {
-        if (vertex_shader != 0) {
-            glDeleteShader(vertex_shader);
-        }
-
-        if (fragment_shader != 0) {
-            glDeleteShader(fragment_shader);
-        }
-
-        return 0;
-    }
-
-    const GLuint program = glCreateProgram();
-
-    glAttachShader(program, vertex_shader);
-    glAttachShader(program, fragment_shader);
-
-    glLinkProgram(program);
-
-    GLint success = GL_FALSE;
-
-    glGetProgramiv(
-        program,
-        GL_LINK_STATUS,
-        &success
-    );
-
-    // 链接完成后，删除独立的着色器对象
-    glDeleteShader(vertex_shader);
-    glDeleteShader(fragment_shader);
-
-    if (success == GL_FALSE) {
-        char log[1024] = {};
-
-        glGetProgramInfoLog(
-            program,
-            sizeof(log),
-            nullptr,
-            log
-        );
-
-        std::fprintf(
-            stderr,
-            "Shader linking failed:\n%s\n",
-            log
-        );
-
-        glDeleteProgram(program);
-
-        return 0;
-    }
-
-    return program;
 }
 
 int main() {
@@ -794,113 +711,7 @@ int main() {
     }
     )";
 
-    // ================= 后处理顶点着色器 =================
 
-    const char* post_vertex_shader_source = R"(
-    #version 330 core
-
-    out vec2 v_uv;
-
-    void main() {
-        // 使用顶点编号生成全屏三角形
-        vec2 positions[3] = vec2[3](
-            vec2(-1.0, -1.0),
-            vec2( 3.0, -1.0),
-            vec2(-1.0,  3.0)
-        );
-
-        vec2 position = positions[gl_VertexID];
-
-        // NDC 坐标转换为纹理坐标
-        v_uv = position * 0.5 + 0.5;
-
-        gl_Position = vec4(position, 0.0, 1.0);
-    }
-    )";
-
-    // ================= 后处理片段着色器 =================
-
-    const char* post_fragment_shader_source = R"(
-    #version 330 core
-
-    in vec2 v_uv;
-
-    out vec4 out_color;
-
-    // 第一遍渲染生成的 HDR 纹理
-    uniform sampler2D u_hdr_texture;
-
-    // 曝光补偿，单位为档
-    uniform float u_exposure_ev;
-
-    // 是否启用 Tone Mapping
-    uniform bool u_tone_mapping;
-
-    // 当前材质调试模式
-    uniform int u_debug_mode;
-
-    // Reinhard 色调映射
-    vec3 tone_map_reinhard(vec3 hdr_color) {
-        return hdr_color / (vec3(1.0) + hdr_color);
-    }
-
-    // 线性 RGB 转换为 sRGB
-    vec3 linear_to_srgb(vec3 color) {
-        color = max(color, vec3(0.0));
-
-        vec3 low = 12.92 * color;
-
-        vec3 high =
-            1.055 * pow(color, vec3(1.0 / 2.4))
-            - 0.055;
-
-        return mix(
-            high,
-            low,
-            lessThanEqual(color, vec3(0.0031308))
-        );
-    }
-
-    void main() {
-        // 读取第一遍渲染的颜色
-        vec4 hdr_sample = texture(u_hdr_texture, v_uv);
-
-        // 当前示例用 alpha=0 标记没有模型覆盖的背景
-        // 保持原来窗口的背景颜色
-        if (hdr_sample.a == 0.0) {
-            out_color = vec4(0.08, 0.10, 0.14, 1.0);
-            return;
-        }
-
-        vec3 color = max(hdr_sample.rgb, vec3(0.0));
-
-        // 粗糙度、金属度直接显示原始参数
-        if (u_debug_mode == 2 || u_debug_mode == 3) {
-            out_color = vec4(color, 1.0);
-            return;
-        }
-
-        // 仅对正常 PBR 光照结果执行曝光和色调映射
-        if (u_debug_mode == 0) {
-
-            // EV 每增加 1，曝光亮度翻倍
-            float exposure = exp2(u_exposure_ev);
-
-            color *= exposure;
-
-            // 压缩高动态范围
-            if (u_tone_mapping) {
-                color = tone_map_reinhard(color);
-            }
-        }
-
-        // 正常光照和基础颜色视图都需要 sRGB 编码
-        out_color = vec4(
-            linear_to_srgb(color),
-            1.0
-        );
-    }
-    )";
 
     // 创建场景 PBR 光照程序
     const GLuint shader_program =
@@ -1181,6 +992,15 @@ int main() {
     // 激活后处理程序
     glUseProgram(post_program);
 
+    // OpenGL 自己生成的 HDR 纹理无需垂直翻转
+    glUniform1i(
+        glGetUniformLocation(
+            post_program,
+            "u_flip_y"
+        ),
+        GL_FALSE
+    );
+
     // HDR 颜色纹理使用纹理单元 0
     glUniform1i(
         glGetUniformLocation(
@@ -1215,60 +1035,6 @@ int main() {
 {
     // HDR 离屏渲染目标
     gl_hdr_framebuffer hdr_buffer;
-
-    // ================= HDR 纹理上传测试 =================
-
-    // 用于显示 CPU 上传图像的 OpenGL 纹理
-    gl_image_texture uploaded_texture;
-
-    // 测试图像分辨率
-    constexpr int test_width = 1280;
-    constexpr int test_height = 720;
-
-    // CPU 生成的 RGB 浮点图像
-    std::vector<float3> test_pixels(
-        static_cast<size_t>(test_width) * test_height
-    );
-
-    // 生成一张线性 HDR 渐变测试图
-    for (int y = 0; y < test_height; ++y) {
-
-        for (int x = 0; x < test_width; ++x) {
-
-            // 当前像素的一维索引
-            const size_t index =
-                static_cast<size_t>(y) * test_width + x;
-
-            // 归一化水平和垂直坐标
-            const float u =
-                static_cast<float>(x) / (test_width - 1);
-
-            const float v =
-                static_cast<float>(y) / (test_height - 1);
-
-            // 红色从左向右增强，最大值为 4
-            // 绿色从下向上增强，最大值为 4
-            // 蓝色保持固定
-            test_pixels[index] = make_float3(
-                4.0f * u,
-                4.0f * v,
-                0.1f
-            );
-        }
-    }
-
-    // 将 CPU 图像上传到 OpenGL 浮点纹理
-    if (!uploaded_texture.upload(
-            test_pixels.data(),
-            test_width,
-            test_height
-        )) {
-
-        std::fprintf(
-            stderr,
-            "HDR texture upload failed.\n"
-        );
-    }
 
     // 全屏三角形需要一个有效的 VAO
     // 顶点位置由 gl_VertexID 生成，无需 VBO
@@ -1866,16 +1632,13 @@ int main() {
             debug_mode
         );
 
-        // // 将第一遍渲染生成的 HDR 纹理绑定到纹理单元 0
-        // glActiveTexture(GL_TEXTURE0);
+        // 将第一遍渲染生成的 HDR 纹理绑定到纹理单元 0
+        glActiveTexture(GL_TEXTURE0);
 
-        // glBindTexture(
-        //     GL_TEXTURE_2D,
-        //     hdr_buffer.color_texture()
-        // );
-
-        // 测试 CPU 上传的 HDR 图像
-        uploaded_texture.bind(0);
+        glBindTexture(
+            GL_TEXTURE_2D,
+            hdr_buffer.color_texture()
+        );
 
         // 绘制全屏三角形
         glBindVertexArray(fullscreen_vao);

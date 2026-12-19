@@ -1,3 +1,16 @@
+#ifdef ENABLE_GL_PREVIEW
+
+#include <GL/glew.h>
+#include <GLFW/glfw3.h>
+
+#include "../../src/rendering/rasterizer/gl_shader.hpp"
+#include "../../src/rendering/rasterizer/gl_post_process.hpp"
+#include "../../src/rendering/rasterizer/gl_image_texture.hpp"
+
+#include "../../src/core/input.hpp"
+
+#endif
+
 #include "../../src/gpu/cuda/useful.cuh"
 #include "../../src/rendering/path_tracer/camera.cuh"
 #include "../../src/geometry/mesh.cuh"
@@ -371,6 +384,351 @@ static void print_hdr_stats(const std::vector<float3>& pixels){
     );
 }
 
+#ifdef ENABLE_GL_PREVIEW
+
+// 使用 OpenGL 窗口显示 CUDA 生成的线性 HDR 图片
+static bool show_cuda_image(
+    const std::vector<float3>& pixels,
+    int width,
+    int height
+) {
+    // 检查图像尺寸与像素数量
+    if (width <= 0 ||
+        height <= 0 ||
+        pixels.size() != static_cast<size_t>(width) * height) {
+
+        std::fprintf(stderr, "Invalid CUDA image.\n");
+        return false;
+    }
+
+    // 确保 float3 按三个连续 float 存储
+    static_assert(
+        sizeof(float3) == 3 * sizeof(float),
+        "Unexpected float3 layout."
+    );
+
+    // 初始化 GLFW
+    if (!glfwInit()) {
+        std::fprintf(stderr, "Failed to initialize GLFW.\n");
+        return false;
+    }
+
+    // 请求 OpenGL 3.3 Core 上下文
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(
+        GLFW_OPENGL_PROFILE,
+        GLFW_OPENGL_CORE_PROFILE
+    );
+
+    // 创建预览窗口
+    GLFWwindow* window = glfwCreateWindow(
+        1280,
+        720,
+        "CUDA Path Tracing Preview",
+        nullptr,
+        nullptr
+    );
+
+    if (window == nullptr) {
+        glfwTerminate();
+        return false;
+    }
+
+    glfwMakeContextCurrent(window);
+
+    // 初始化已有的输入系统
+    input app_input;
+    app_input.attach(window);
+
+    // 初始化 GLEW
+    glewExperimental = GL_TRUE;
+
+    if (glewInit() != GLEW_OK) {
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return false;
+    }
+
+    // 清理 GLEW 初始化后可能遗留的 OpenGL 错误
+    while (glGetError() != GL_NO_ERROR) {}
+
+    // 开启垂直同步
+    glfwSwapInterval(1);
+
+    // 全屏图像显示无需深度测试和背面剔除
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+
+    // 由后处理 Shader 手动执行 sRGB 编码
+    glDisable(GL_FRAMEBUFFER_SRGB);
+
+        // 创建通用 HDR 后处理程序
+    const GLuint post_program =
+        create_shader_program(
+            post_vertex_shader_source,
+            post_fragment_shader_source
+        );
+
+    if (post_program == 0) {
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return false;
+    }
+
+    glUseProgram(post_program);
+
+    // 从纹理单元 0 读取 HDR 图像
+    glUniform1i(
+        glGetUniformLocation(
+            post_program,
+            "u_hdr_texture"
+        ),
+        0
+    );
+
+    // CUDA 图像需要垂直翻转
+    glUniform1i(
+        glGetUniformLocation(
+            post_program,
+            "u_flip_y"
+        ),
+        GL_TRUE
+    );
+
+    // 使用正常光照显示模式
+    glUniform1i(
+        glGetUniformLocation(
+            post_program,
+            "u_debug_mode"
+        ),
+        0
+    );
+
+    // 获取曝光参数位置
+    const GLint exposure_location =
+        glGetUniformLocation(
+            post_program,
+            "u_exposure_ev"
+        );
+
+    // 获取 Tone Mapping 开关位置
+    const GLint tone_mapping_location =
+        glGetUniformLocation(
+            post_program,
+            "u_tone_mapping"
+        );
+
+    bool success = true;
+
+        // 限制 GPU 纹理对象的生命周期
+    {
+        // 创建 OpenGL 浮点纹理
+        gl_image_texture cuda_texture;
+
+        // 将 CUDA 下载到 CPU 的 HDR 图像上传到 OpenGL
+        if (!cuda_texture.upload(
+                pixels.data(),
+                width,
+                height
+            )) {
+
+            std::fprintf(
+                stderr,
+                "Failed to upload CUDA HDR image.\n"
+            );
+
+            success = false;
+        }
+
+        // 创建全屏三角形所需的空 VAO
+        GLuint fullscreen_vao = 0;
+
+        glGenVertexArrays(
+            1,
+            &fullscreen_vao
+        );
+
+        // 默认曝光和 Tone Mapping 参数
+        float exposure_ev = 0.0f;
+
+        bool tone_mapping_enabled = true;
+
+        double last_time = glfwGetTime();
+
+                // ================= 图像显示循环 =================
+
+        while (success && !glfwWindowShouldClose(window)) {
+
+            glfwPollEvents();
+
+            // 获取当前帧输入
+            const input_frame frame =
+                app_input.consume_frame();
+
+            // 计算帧间隔
+            const double current_time = glfwGetTime();
+
+            const float delta_time =
+                static_cast<float>(
+                    std::min(
+                        current_time - last_time,
+                        0.1
+                    )
+                );
+
+            last_time = current_time;
+
+            // ESC 退出预览
+            if (frame.is_key_down(key_code::ESCAPE)) {
+                glfwSetWindowShouldClose(window, true);
+            }
+
+            // 每秒调整 1.5 档曝光
+            constexpr float exposure_speed = 1.5f;
+
+            if (frame.is_key_down(key_code::UP)) {
+                exposure_ev += exposure_speed * delta_time;
+            }
+
+            if (frame.is_key_down(key_code::DOWN)) {
+                exposure_ev -= exposure_speed * delta_time;
+            }
+
+            // 限制曝光范围
+            exposure_ev = std::clamp(
+                exposure_ev,
+                -6.0f,
+                6.0f
+            );
+
+            // T 键切换 Tone Mapping
+            if (frame.was_key_pressed(key_code::T)) {
+
+                tone_mapping_enabled =
+                    !tone_mapping_enabled;
+
+                std::printf(
+                    "Tone Mapping: %s\n",
+                    tone_mapping_enabled ? "ON" : "OFF"
+                );
+            }
+
+            // R 键重置显示参数
+            if (frame.was_key_pressed(key_code::R)) {
+                exposure_ev = 0.0f;
+                tone_mapping_enabled = true;
+            }
+
+                        // 获取窗口实际帧缓冲尺寸
+            int fb_width = 0;
+            int fb_height = 0;
+
+            glfwGetFramebufferSize(
+                window,
+                &fb_width,
+                &fb_height
+            );
+
+            // 窗口最小化时暂停绘制
+            if (fb_width <= 0 || fb_height <= 0) {
+                glfwWaitEventsTimeout(0.1);
+                continue;
+            }
+
+            // 计算保持图像宽高比的缩放系数
+            const double display_scale = std::min(
+                static_cast<double>(fb_width) / width,
+                static_cast<double>(fb_height) / height
+            );
+
+            // 计算实际显示尺寸
+            const int viewport_width =
+                std::max(
+                    1,
+                    static_cast<int>(width * display_scale)
+                );
+
+            const int viewport_height =
+                std::max(
+                    1,
+                    static_cast<int>(height * display_scale)
+                );
+
+            // 将图像居中
+            const int viewport_x =
+                (fb_width - viewport_width) / 2;
+
+            const int viewport_y =
+                (fb_height - viewport_height) / 2;
+
+            // 清空整个窗口
+            glClearColor(0.03f, 0.03f, 0.03f, 1.0f);
+
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            // 设置等比例显示区域
+            glViewport(
+                viewport_x,
+                viewport_y,
+                viewport_width,
+                viewport_height
+            );
+
+                        // 激活后处理程序
+            glUseProgram(post_program);
+
+            // 上传曝光参数
+            glUniform1f(
+                exposure_location,
+                exposure_ev
+            );
+
+            // 上传 Tone Mapping 开关
+            glUniform1i(
+                tone_mapping_location,
+                tone_mapping_enabled ? 1 : 0
+            );
+
+            // 绑定 CUDA 路径追踪生成的纹理
+            cuda_texture.bind(0);
+
+            // 绘制全屏三角形
+            glBindVertexArray(fullscreen_vao);
+
+            glDrawArrays(
+                GL_TRIANGLES,
+                0,
+                3
+            );
+
+            glBindVertexArray(0);
+
+            // 显示最终图像
+            glfwSwapBuffers(window);
+        }
+
+        // 释放全屏三角形 VAO
+        glDeleteVertexArrays(
+            1,
+            &fullscreen_vao
+        );
+
+    } // cuda_texture 在这里自动释放
+
+    // 删除后处理 Shader Program
+    glDeleteProgram(post_program);
+
+    // 销毁窗口与 OpenGL 上下文
+    glfwDestroyWindow(window);
+
+    glfwTerminate();
+
+    return success;
+}
+
+#endif
+
 int main() {
     const auto start_time = std::chrono::steady_clock::now();
     // 加载图片
@@ -605,5 +963,26 @@ int main() {
     );
     std::printf("Wrote %s\n", output_path.c_str());
     std::printf("Total program time: %.3f s\n", total_seconds);
+
+#ifdef ENABLE_GL_PREVIEW
+
+    // 在 OpenGL 窗口中显示 CUDA 路径追踪结果
+    std::printf("Opening CUDA HDR preview...\n");
+
+    if (!show_cuda_image(
+            host_output,
+            width,
+            height
+        )) {
+
+        std::fprintf(
+            stderr,
+            "CUDA image preview failed.\n"
+        );
+
+        return 1;
+    }
+
+#endif
     return 0;
 }
