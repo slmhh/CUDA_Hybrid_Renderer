@@ -11,16 +11,15 @@
 
 #endif
 
-#include "../../src/gpu/cuda/useful.cuh"
 #include "../../src/rendering/path_tracer/camera.cuh"
-#include "../../src/geometry/mesh.cuh"
-#include "../../src/geometry/hittable_list.cuh"
-#include "../../src/loading/obj_mesh_loader.cuh"
-#include "../../src/scene/scene_builder.cuh"
-#include "../../src/gpu/cuda/device_scene.cuh"
 #include "../../src/rendering/image_writer.cuh"
 #include "../../src/rendering/path_tracer/renderer.cuh"
+#include "../../src/geometry/mesh.cuh"
+#include "../../src/scene/scene_builder.cuh"
+#include "../../src/gpu/cuda/device_scene.cuh"
 #include "../../src/gpu/cuda/device_framebuffer.cuh"
+#include "../../src/geometry/hittable_list.cuh"
+#include "../../src/loading/obj_mesh_loader.cuh"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "../../src/loading/texture_loader.cuh"

@@ -17,6 +17,7 @@ enum class key_code : size_t {
     E,
     T,
     V,
+    M,
     UP,
     DOWN,
     LEFT,

@@ -46,6 +46,9 @@ class orbit_camera{
 
             return target_ + offset;
         }
+        math3d::vec3 target() const {
+            return target_;
+        }
         // 根据当前相机位置生成视图矩阵
         math3d::mat4 view_matrix() const {
             return math3d::look_at(

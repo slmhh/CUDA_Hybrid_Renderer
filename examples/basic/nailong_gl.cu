@@ -16,19 +16,53 @@
 #include "../../src/rendering/rasterizer/gl_shader.hpp"
 #include "../../src/rendering/rasterizer/gl_post_process.hpp"
 
-// 复用之前的 OBJ 加载器
+// CUDA 基础工具
 #include "../../src/gpu/cuda/useful.cuh"
-#include "../../src/loading/obj_mesh_loader.cuh"
 
-// 图片解码
+// OBJ 模型加载
+#include "../../src/loading/obj_mesh_loader.cuh"
+#undef TINYOBJLOADER_IMPLEMENTATION
+
+// 图片解码与 GPU 纹理加载
 #define STB_IMAGE_IMPLEMENTATION
-#include "../../third_party/stb_image.h"
+#include "../../src/loading/texture_loader.cuh"
+#undef STB_IMAGE_IMPLEMENTATION
+
+#include "../../src/loading/obj_material_loader.cuh"
+#include "../../src/scene/scene_builder.cuh"
+#include "../../src/gpu/cuda/device_scene.cuh"
+#include "../../src/gpu/cuda/device_framebuffer.cuh"
+#include "../../src/rendering/path_tracer/renderer.cuh"
+
+#include <cstring>
 
 #include <cstdio>
 #include <algorithm>
 #include <vector>
 #include <string>
 #include <cmath>
+
+enum class render_mode {
+    rasterization,
+    path_tracing
+};
+
+enum class solid_type{
+    plane,
+    sphere
+};
+
+struct solid_object{
+    solid_type type;
+
+    math3d::vec3 position;  // 世界空间位置
+    math3d::vec3 scale;     // 缩放比例
+
+    math3d::vec3 base_color; // 线性RGB 基础颜色
+    float roughness;        // 粗糙度
+    float metallic;         // 金属度
+};
+
 
 // 将已有的 CPU Mesh 转换为 OpenGL 所需的顶点和索引格式
 static void convert_to_gl_mesh_data(
@@ -73,11 +107,10 @@ static bool load_gl_obj(
     float floor_height,
     float yaw_degrees,
     std::vector<gl_vertex>& vertices,
-    std::vector<unsigned int>& indices
-) {
-    // 保存 tinyobjloader 解析后的原始数据
-    obj_mesh_source source;
-
+    std::vector<unsigned int>& indices,
+    obj_mesh_source& source,
+    obj_mesh_data& converted
+){
     std::string warning;
     std::string error;
 
@@ -105,10 +138,6 @@ static bool load_gl_obj(
         );
         return false;
     }
-
-    // 保存转换后的 CPU Mesh
-    obj_mesh_data converted;
-
     // 复用原有的模型朝向调整、缩放、居中及法线处理
     if (!convert_obj_mesh(
             source,
@@ -850,8 +879,11 @@ int main() {
     // 实际参与交互的相机
     orbit_camera cam = initial_camera;
 
-    // 垂直视场角，平移与投影矩阵共用
-    const float fov_y = math3d::radians(38.0f);
+    // 两个渲染后端共享垂直视场角
+    constexpr float fov_degrees = 38.0f;
+
+    // OpenGL 透视矩阵使用弧度
+    const float fov_y = math3d::radians(fov_degrees);
 
     // 获取模型矩阵在着色器中的 uniform 位置
     const GLint model_location = glGetUniformLocation(shader_program, "u_model");
@@ -920,16 +952,22 @@ int main() {
     std::vector<gl_vertex> vertices;
     std::vector<unsigned int> indices;
 
+    // 两个渲染后端共享的 CPU 模型数据
+    obj_mesh_source source;
+    obj_mesh_data converted;
+
     // 场景地面高度
     constexpr float ground_y = -1.05f;
     if (!load_gl_obj(
-            obj_path,
-            1.8f,       // 模型高度
-            ground_y,   // 模型底部高度
-            34.0f,      // 模型朝向
-            vertices,
-            indices
-        )) {
+        obj_path,
+        1.8f,
+        ground_y,
+        34.0f,
+        vertices,
+        indices,
+        source,
+        converted
+    )) {
         glDeleteProgram(shader_program);
         glfwDestroyWindow(window);
         glfwTerminate();
@@ -992,14 +1030,12 @@ int main() {
     // 激活后处理程序
     glUseProgram(post_program);
 
-    // OpenGL 自己生成的 HDR 纹理无需垂直翻转
-    glUniform1i(
+    // 不同渲染后端使用不同的图像原点
+    const GLint flip_y_location =
         glGetUniformLocation(
             post_program,
             "u_flip_y"
-        ),
-        GL_FALSE
-    );
+        );
 
     // HDR 颜色纹理使用纹理单元 0
     glUniform1i(
@@ -1036,6 +1072,62 @@ int main() {
     // HDR 离屏渲染目标
     gl_hdr_framebuffer hdr_buffer;
 
+    // ================= 渲染模式 =================
+
+    // 默认使用 OpenGL 光栅化
+    render_mode mode = render_mode::rasterization;
+
+    // ================= CUDA 渲染资源 =================
+
+    // 持有 OBJ 材质对应的 GPU 纹理
+    obj_material_texture_set cuda_textures(
+        source.materials.size()
+    );
+
+    // 已转换的 CUDA 材质
+    std::vector<material> cuda_materials;
+
+    // GPU 场景，包括几何、材质和 BVH
+    device_scene gpu_scene;
+
+    // CUDA 路径追踪输出缓冲区
+    device_framebuffer cuda_framebuffer;
+
+    // 用于在 OpenGL 中显示 CUDA 渲染结果
+    gl_image_texture cuda_image;
+
+    // CUDA 到 OpenGL 的 CPU 中转缓冲区
+    std::vector<float3> host_pixels;
+
+    // CUDA 球形面光源
+    const sphere_light area_light(
+        point3(0.0f, 3.0f, 0.0f),
+        0.6f,
+        color(4.0f, 4.0f, 4.0f)
+    );
+
+    // ================= CUDA 缓存状态 =================
+
+    // GPU 场景是否已经成功构建
+    bool cuda_scene_ready = false;
+
+    // 当前 CUDA 图像是否有效
+    bool cuda_image_valid = false;
+
+    // 上一次构建 BVH 时使用的模型矩阵
+    math3d::mat4 cached_model{};
+
+    // 上一次路径追踪时使用的视图矩阵
+    math3d::mat4 cached_view{};
+
+    // 上一次路径追踪对应的窗口尺寸
+    int cached_width = 0;
+    int cached_height = 0;
+
+    // 交互预览使用较低的采样数
+    constexpr int cuda_spp = 8;
+    constexpr int cuda_max_depth = 6;
+
     // 全屏三角形需要一个有效的 VAO
     // 顶点位置由 gl_VertexID 生成，无需 VBO
     GLuint fullscreen_vao = 0;
@@ -1061,6 +1153,50 @@ int main() {
     // 创建单位球 Mesh
     // 后续三个不同材质的球共用这一份几何数据
     gl_mesh sphere = make_gl_uv_sphere();
+
+    // OpenGL 和 CUDA 共用的场景物体参数
+    const solid_object solid_objects[] = {
+
+        // 灰色地面
+        {
+            solid_type::plane,
+            {0.0f, ground_y, 0.0f},
+            {8.0f, 1.0f, 8.0f},
+            {0.45f, 0.48f, 0.52f},
+            0.85f,
+            0.0f
+        },
+
+        // 左侧银色金属球
+        {
+            solid_type::sphere,
+            {-2.25f, -0.60f, 0.0f},
+            {0.45f, 0.45f, 0.45f},
+            {0.72f, 0.82f, 0.95f},
+            0.30f,
+            1.0f
+        },
+
+        // 前方绿色球
+        {
+            solid_type::sphere,
+            {0.0f, -0.68f, 2.0f},
+            {0.37f, 0.37f, 0.37f},
+            {0.22f, 0.65f, 0.30f},
+            0.90f,
+            0.0f
+        },
+
+        // 右侧红色光滑球
+        {
+            solid_type::sphere,
+            {2.10f, -0.72f, 0.20f},
+            {0.33f, 0.33f, 0.33f},
+            {0.90f, 0.20f, 0.08f},
+            0.18f,
+            0.0f
+        }
+    };
 
     // 当前帧提交的场景三角形数量
     size_t scene_triangle_count = 0;
@@ -1165,14 +1301,353 @@ int main() {
         "Metallic"
     };
 
+    // 构建 CUDA 场景并上传到 GPU
+    // 仅在首次进入 CUDA 或模型发生变换时调用
+    auto rebuild_cuda_scene = [&](
+        const math3d::mat4& model,
+        std::string& error_message
+    ) -> bool {
+
+        // ================= 加载 OBJ 材质 =================
+
+        // 贴图只需要加载一次
+        if (cuda_materials.empty()) {
+
+            if (!load_obj_material_textures(
+                    source.materials,
+                    model_directory,
+                    cuda_textures,
+                    error_message
+                )) {
+                return false;
+            }
+
+            if (!convert_obj_materials(
+                    source.materials,
+                    cuda_textures,
+                    cuda_materials,
+                    error_message
+                )) {
+                cuda_textures.release();
+                cuda_materials.clear();
+                return false;
+            }
+        }
+
+        // ================= 创建 CPU 场景 =================
+
+        scene_builder scene;
+
+        // 复制原始 Mesh，避免反复修改原始顶点
+        mesh world_mesh = converted.geometry;
+
+        // 保留每个三角形关联的材质编号
+        std::vector<int> material_ids =
+            converted.triangle_material_ids;
+
+        // 按照 OBJ 材质顺序注册
+        for (const material& mat : cuda_materials) {
+            scene.add_material(mat);
+        }
+
+        // 没有指定材质的三角形使用默认材质
+        const int default_material = scene.add_material(
+            make_lambertian(color(0.8f, 0.8f, 0.8f))
+        );
+
+        for (int& id : material_ids) {
+            if (id < 0 ||
+                id >= static_cast<int>(cuda_materials.size())) {
+                id = default_material;
+            }
+        }
+
+        // ================= 模型变换 =================
+
+        for (vertex& v : world_mesh.vertices) {
+
+            // 顶点位置转换到世界空间
+            const math3d::vec4 p =
+                model * math3d::vec4(
+                    v.position.x,
+                    v.position.y,
+                    v.position.z,
+                    1.0f
+                );
+
+            v.position = point3(p.x, p.y, p.z);
+
+            // 法线只受旋转和缩放影响
+            const math3d::vec4 n =
+                model * math3d::vec4(
+                    v.normal.x,
+                    v.normal.y,
+                    v.normal.z,
+                    0.0f
+                );
+
+            const vec3 transformed_normal(n.x, n.y, n.z);
+
+            if (!transformed_normal.near_zero()) {
+                v.normal = unit_vector(transformed_normal);
+            }
+        }
+
+        // ================= 添加地面和球体 =================
+
+        for (const solid_object& object : solid_objects) {
+
+            const auto& pos = object.position;
+            const auto& scale = object.scale;
+            const auto& rgb = object.base_color;
+
+            // 创建与 OpenGL 对应的 PBR 材质
+            material mat = make_pbr_material(
+                color(rgb.x, rgb.y, rgb.z)
+            );
+
+            mat.roughness = object.roughness;
+            mat.metallic = object.metallic;
+
+            if (object.type == solid_type::sphere) {
+
+                // 当前球体使用等比例缩放
+                scene.add_sphere(
+                    point3(pos.x, pos.y, pos.z),
+                    scale.x,
+                    mat
+                );
+            }
+            else {
+
+                // 创建地面的一个顶点
+                auto make_corner = [&](float x, float z) {
+
+                    vertex v(point3(
+                        pos.x + x * scale.x,
+                        pos.y,
+                        pos.z + z * scale.z
+                    ));
+
+                    // 地面法线朝上
+                    v.normal = vec3(0.0f, 1.0f, 0.0f);
+
+                    return v;
+                };
+
+                // 一个四边形由两个三角形组成
+                world_mesh.append_quad(
+                    make_corner(-1.0f, -1.0f),
+                    make_corner(-1.0f,  1.0f),
+                    make_corner( 1.0f,  1.0f),
+                    make_corner( 1.0f, -1.0f)
+                );
+
+                const int floor_material =
+                    scene.add_material(mat);
+
+                // 地面的两个三角形使用同一个材质
+                material_ids.push_back(floor_material);
+                material_ids.push_back(floor_material);
+            }
+        }
+
+        // ================= 添加球形面光源 =================
+
+        scene.add_sphere(
+            area_light.center,
+            area_light.radius,
+            make_emissive_lambertian(
+                color(0.0f, 0.0f, 0.0f),
+                area_light.emission
+            )
+        );
+
+        // ================= 添加三角形 Mesh =================
+
+        if (!scene.add_mesh(world_mesh, material_ids)) {
+            error_message = "Failed to add CUDA mesh.";
+            return false;
+        }
+
+        // ================= 构建 BVH =================
+
+        if (!scene.build_acceleration(
+                world_mesh.vertices.data()
+            )) {
+            error_message = "Failed to build CUDA BVH.";
+            return false;
+        }
+
+        // ================= 上传 GPU =================
+
+        if (!gpu_scene.upload(
+                scene,
+                world_mesh,
+                error_message
+            )) {
+            return false;
+        }
+
+        std::printf(
+            "CUDA scene rebuilt: %zu shapes, %zu BVH nodes\n",
+            scene.shapes.size(),
+            scene.bvh_nodes.size()
+        );
+
+        return true;
+    };
+
+    // 根据当前相机和窗口尺寸生成 CUDA HDR 图像
+    auto render_cuda_image = [&](
+        int framebuffer_width,
+        int framebuffer_height,
+        std::string& error_message
+    ) -> bool {
+
+        // ================= 设置预览分辨率 =================
+
+        // 保持原始窗口宽高比
+        const float aspect =
+            static_cast<float>(framebuffer_width)
+            / static_cast<float>(framebuffer_height);
+
+        // 限制预览分辨率，降低交互时的渲染开销
+        const float resolution_scale = std::min({
+            1.0f,
+            960.0f / framebuffer_width,
+            540.0f / framebuffer_height
+        });
+
+        const int render_width = std::max(
+            1,
+            static_cast<int>(
+                framebuffer_width * resolution_scale
+            )
+        );
+
+        // ================= 同步相机 =================
+
+        const math3d::vec3 eye = cam.position();
+        const math3d::vec3 target = cam.target();
+
+        camera trace_camera;
+
+        trace_camera.image_width = render_width;
+        trace_camera.aspect_ratio = aspect;
+
+        // 使用与 OpenGL 一致的垂直视场角
+        trace_camera.vfov = fov_degrees;
+
+        // 摄像机位置
+        trace_camera.lookfrom = point3(
+            eye.x,
+            eye.y,
+            eye.z
+        );
+
+        // 摄像机观察目标
+        trace_camera.lookat = point3(
+            target.x,
+            target.y,
+            target.z
+        );
+
+        trace_camera.vup = vec3(0.0f, 1.0f, 0.0f);
+
+        // 对焦距离
+        trace_camera.focus_dist =
+            math3d::length(eye - target);
+
+        // 暂时关闭景深，使两种模式的视角一致
+        trace_camera.defocus_angle = 0.0f;
+
+        // 路径追踪参数
+        trace_camera.samples_per_pixel = cuda_spp;
+        trace_camera.max_depth = cuda_max_depth;
+
+        // 计算相机坐标系、图像高度和像素步长
+        trace_camera.initialize();
+
+        // ================= 启动 CUDA Kernel =================
+
+        if (!render_path_trace(
+                trace_camera,
+                gpu_scene.view,
+                area_light,
+                2026ULL,
+                cuda_framebuffer,
+                error_message
+            )) {
+            return false;
+        }
+
+        // ================= GPU -> CPU =================
+
+        if (!cuda_framebuffer.download(
+                host_pixels,
+                error_message
+            )) {
+            return false;
+        }
+
+        // ================= CPU -> OpenGL =================
+
+        // 确保使用纹理单元 0
+        glActiveTexture(GL_TEXTURE0);
+
+        if (!cuda_image.upload(
+                host_pixels.data(),
+                trace_camera.image_width,
+                trace_camera.image_height
+            )) {
+            error_message = "Failed to upload CUDA HDR image.";
+            return false;
+        }
+
+        std::printf(
+            "CUDA rendered: %d x %d, %d spp, depth %d\n",
+            trace_camera.image_width,
+            trace_camera.image_height,
+            cuda_spp,
+            cuda_max_depth
+        );
+
+        return true;
+    };
+
     // ===================== 主循环 =========================
     while(!glfwWindowShouldClose(window)){
         glfwPollEvents();
         const input_frame frame = app_input.consume_frame();
 
-        // 按下鼠标中键，循环切换材质调试视图
-        if (frame.was_mouse_pressed(mouse_button::MIDDLE)) {
+        // ================= 渲染模式切换 =================
 
+        if (frame.was_key_pressed(key_code::M)) {
+
+            mode = (mode == render_mode::rasterization)
+                ? render_mode::path_tracing
+                : render_mode::rasterization;
+
+            // 切换渲染后端后重新统计帧率
+            stats.reset(glfwGetTime());
+
+            const char* mode_name =
+                mode == render_mode::rasterization
+                ? "OpenGL Rasterization"
+                : "CUDA Path Tracing";
+
+            std::printf("Render mode: %s\n", mode_name);
+
+            glfwSetWindowTitle(window, mode_name);
+        }
+
+        // 当前帧是否使用 CUDA
+        const bool use_cuda =
+            mode == render_mode::path_tracing;
+
+        // 按下鼠标中键，循环切换材质调试视图
+        if (!use_cuda && frame.was_mouse_pressed(mouse_button::MIDDLE)) {
             debug_mode = (debug_mode + 1) % 4;
 
             std::printf(
@@ -1377,8 +1852,9 @@ int main() {
             continue;
         }
 
-        // 保证 HDR 渲染目标与实际窗口帧缓冲尺寸一致
-        if (!hdr_buffer.resize(
+        // 只有光栅化模式需要 OpenGL HDR Framebuffer
+        if (!use_cuda &&
+            !hdr_buffer.resize(
                 current_fb_width,
                 current_fb_height
             )) {
@@ -1445,7 +1921,10 @@ int main() {
         scene_triangle_count = 0;
         draw_call_count = 0;
 
-        hdr_buffer.bind();
+        // ================= OpenGL 光栅化 =================
+        if (!use_cuda) {
+
+            hdr_buffer.bind();
 
         // 三维模型绘制需要深度测试和背面剔除
         glEnable(GL_DEPTH_TEST);
@@ -1527,69 +2006,114 @@ int main() {
 
         draw_scene_mesh(nailong);
 
-        // ================= 绘制地面 =================
-        // 原始地面边长为 2
-        // 放大 8 倍后，实际边长为 16
-        draw_solid_object(
-            ground,
+        // 根据共享场景参数绘制地面和球体
+        for (const solid_object& object : solid_objects) {
 
-            // 世界空间位置
-            math3d::vec3(0.0f, ground_y, 0.0f),
+            // 根据类型选择 OpenGL Mesh
+            const gl_mesh& geometry =
+                object.type == solid_type::plane
+                ? ground
+                : sphere;
 
-            // 缩放比例
-            math3d::vec3(8.0f, 1.0f, 8.0f),
+            draw_solid_object(
+                geometry,
+                object.position,
+                object.scale,
+                object.base_color,
+                object.roughness,
+                object.metallic
+            );
+        }
+    } // OpenGL 光栅化结束
+    // ================= CUDA 路径追踪 =================
+    else {
 
-            // 浅灰色地面
-            math3d::vec3(0.45f, 0.48f, 0.52f),
+        // 判断模型矩阵是否发生变化
+        const bool model_changed =
+            !cuda_scene_ready ||
+            std::memcmp(
+                cached_model.m,
+                model.m,
+                sizeof(model.m)
+            ) != 0;
 
-            0.85f,  // 粗糙度
-            0.0f    // 金属度
-        );
+        // 判断相机矩阵是否发生变化
+        const bool camera_changed =
+            std::memcmp(
+                cached_view.m,
+                view.m,
+                sizeof(view.m)
+            ) != 0;
 
-        // ================= 左侧金属球 =================
-        draw_solid_object(
-            sphere,
+        // 判断窗口尺寸是否发生变化
+        const bool resolution_changed =
+            cached_width != current_fb_width ||
+            cached_height != current_fb_height;
 
-            // 球心位置
-            math3d::vec3(-2.25f, -0.60f, 0.0f),
+        std::string cuda_error;
 
-            // 半径 0.45
-            math3d::vec3(0.45f, 0.45f, 0.45f),
+        // ================= 更新 CUDA 场景 =================
 
-            // 银灰色金属
-            math3d::vec3(0.72f, 0.82f, 0.95f),
+        if (model_changed) {
 
-            0.30f,  // 较低粗糙度
-            1.0f    // 完全金属
-        );
-        // ================= 前方绿色球 =================
+            // 旧场景和旧图像已经失效
+            cuda_scene_ready = false;
+            cuda_image_valid = false;
 
-        draw_solid_object(
-            sphere,
+            if (!rebuild_cuda_scene(model, cuda_error)) {
 
-            math3d::vec3(0.0f, -0.68f, 2.0f),
+                std::fprintf(
+                    stderr,
+                    "CUDA scene failed: %s\n",
+                    cuda_error.c_str()
+                );
 
-            math3d::vec3(0.37f, 0.37f, 0.37f),
+                // 构建失败时回到 OpenGL 模式
+                mode = render_mode::rasterization;
+                stats.reset(glfwGetTime());
+                continue;
+            }
 
-            math3d::vec3(0.22f, 0.65f, 0.30f),
+            cached_model = model;
+            cuda_scene_ready = true;
+        }
 
-            0.90f,  // 高粗糙度
-            0.0f    // 非金属
-        );
-        // ================= 右侧光滑材质球 =================
+        // ================= 判断是否需要重新渲染 =================
 
-        draw_solid_object(
-            sphere,
+        const bool need_render =
+            !cuda_image_valid ||
+            camera_changed ||
+            resolution_changed;
 
-            math3d::vec3(2.10f, -0.72f, 0.20f),
+        if (need_render) {
 
-            math3d::vec3(0.33f, 0.33f, 0.33f),
+            cuda_image_valid = false;
 
-            math3d::vec3(0.90f, 0.20f, 0.08f),
+            if (!render_cuda_image(
+                    current_fb_width,
+                    current_fb_height,
+                    cuda_error
+                )) {
 
-            0.18f,  // 光滑表面
-            0.0f    // 非金属
-        );
+                std::fprintf(
+                    stderr,
+                    "CUDA rendering failed: %s\n",
+                    cuda_error.c_str()
+                );
+
+                mode = render_mode::rasterization;
+                stats.reset(glfwGetTime());
+                continue;
+            }
+
+            // 只有渲染成功后才更新缓存状态
+            cached_view = view;
+            cached_width = current_fb_width;
+            cached_height = current_fb_height;
+
+            cuda_image_valid = true;
+        }
+    }
 
         // ==============================================
         // Pass 2：后处理
@@ -1626,18 +2150,32 @@ int main() {
             tone_mapping_enabled ? 1 : 0
         );
 
-        // 上传当前材质调试模式
+        // ================= 统一后处理 =================
+
+        // CUDA 图像需要垂直翻转
         glUniform1i(
-            post_debug_mode_location,
-            debug_mode
+            flip_y_location,
+            use_cuda ? GL_TRUE : GL_FALSE
         );
 
-        // 将第一遍渲染生成的 HDR 纹理绑定到纹理单元 0
+        // CUDA 当前只支持正常渲染视图
+        glUniform1i(
+            post_debug_mode_location,
+            use_cuda ? 0 : debug_mode
+        );
+
+        // 根据渲染模式选择 HDR 纹理
+        const GLuint display_texture =
+            use_cuda
+            ? cuda_image.id()
+            : hdr_buffer.color_texture();
+
+        // 将选中的纹理交给后处理 Shader
         glActiveTexture(GL_TEXTURE0);
 
         glBindTexture(
             GL_TEXTURE_2D,
-            hdr_buffer.color_texture()
+            display_texture
         );
 
         // 绘制全屏三角形
@@ -1671,12 +2209,14 @@ int main() {
                 sizeof(title),
 
                 "CUDA Hybrid Renderer | %s | %dx%d"
-                " | %.1f FPS | %.2f ms"
+                " | Display %.1f FPS | %.2f ms"
                 " | %zu Tris | %u Draws"
                 " | EV %.1f | TM %s | VSync %s",
 
-                // 当前显示模式
-                debug_mode_names[debug_mode],
+                // 当前渲染后端和显示模式
+                use_cuda
+                    ? "CUDA Path Tracing"
+                    : debug_mode_names[debug_mode],
 
                 // 实际帧缓冲分辨率
                 current_fb_width,
