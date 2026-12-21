@@ -4,6 +4,7 @@
 #include"camera.cuh"
 #include"../../geometry/hittable_list.cuh"
 #include "../../gpu/cuda/device_framebuffer.cuh"
+#include "../../gpu/cuda/cuda_timer.cuh"
 
 #include <cuda_runtime.h>
 #include <curand_kernel.h>
@@ -58,7 +59,10 @@ inline bool render_path_trace(
     const sphere_light& area_light,
     unsigned long long seed,
     device_framebuffer& framebuffer,
-    std::string& error_message
+    std::string& error_message,
+
+    cuda_timer* timer = nullptr,
+    float* kernel_ms = nullptr
 ){
     if(cam.image_width <= 0 ||
         cam.image_height <= 0 ||
@@ -83,6 +87,17 @@ inline bool render_path_trace(
         (height + block_size - 1) / block_size
     );
 
+    const bool profiling = (timer != nullptr && kernel_ms != nullptr);
+    cudaError_t error = cudaSuccess;
+
+    if(profiling){
+        error = timer->start();
+        if(error != cudaSuccess){
+            error_message = cudaGetErrorString(error);
+            return false;
+        }
+    }
+
     render_mesh<<<grid,block>>>(
         framebuffer.data(),
         cam,
@@ -91,14 +106,28 @@ inline bool render_path_trace(
         seed
     );
 
-    cudaError_t error = cudaDeviceSynchronize();
-
+    error = cudaGetLastError();
     if(error != cudaSuccess){
-        error_message = std::string("CUDA kernel lauch failed: ")
+        error_message = std::string("CUDA kernel launch failed: ")
                       + cudaGetErrorString(error);
         return false;
     }
 
+    if(profiling){
+        error = timer->stop();
+        if(error == cudaSuccess){
+            error = timer->elapsed_ms(*kernel_ms);
+        }
+    }
+    else{
+        error = cudaDeviceSynchronize();
+    }
+
+    if(error != cudaSuccess){
+        error_message = std::string("CUDA kernel execution failed: ")
+                      + cudaGetErrorString(error);
+        return false;
+    }
     error_message.clear();
     return true;
 }

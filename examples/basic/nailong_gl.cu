@@ -18,6 +18,7 @@
 
 // CUDA 基础工具
 #include "../../src/gpu/cuda/useful.cuh"
+#include "../../src/gpu/cuda/cuda_timer.cuh"
 
 // OBJ 模型加载
 #include "../../src/loading/obj_mesh_loader.cuh"
@@ -69,6 +70,13 @@ struct path_trace_settings{
     float resolution_scale = 0.5f;
 };
 
+struct path_trace_profile{
+    float kernel_ms = 0.0f;     // GPU 路径追踪耗时
+    double download_ms = 0.0;   // CUDA 显存到 CPU 内存下载耗时
+    double upload_ms = 0.0;     // CPU 内存到 OpenGL 纹理上传耗时
+    double total_ms = 0.0;      // 端到端显示耗时
+    size_t image_bytes = 0;     // 单张 HDR 图像大小，单位字节
+};
 
 // 将已有的 CPU Mesh 转换为 OpenGL 所需的顶点和索引格式
 static void convert_to_gl_mesh_data(
@@ -1136,6 +1144,18 @@ int main() {
     // 默认配置，用于恢复初始参数
     const path_trace_settings default_cuda_settings{};
 
+    // CUDA Kernel 性能计时器
+    cuda_timer kernel_timer;
+
+    // 保存本次性能测量结果
+    path_trace_profile profile{};
+
+    // 当前是否执行性能测量
+    bool profiling = false;
+
+    // 记录端到端计时起点
+    double profile_start_time = 0.0;
+
     // 全屏三角形需要一个有效的 VAO
     // 顶点位置由 gl_VertexID 生成，无需 VBO
     GLuint fullscreen_vao = 0;
@@ -1580,17 +1600,23 @@ int main() {
         // ================= 启动 CUDA Kernel =================
 
         if (!render_path_trace(
-                trace_camera,
-                gpu_scene.view,
-                area_light,
-                2026ULL,
-                cuda_framebuffer,
-                error_message
-            )) {
-            return false;
-        }
+            trace_camera,
+            gpu_scene.view,
+            area_light,
+            2026ULL,
+            cuda_framebuffer,
+            error_message,
+
+            profiling ? &kernel_timer : nullptr,
+            profiling ? &profile.kernel_ms : nullptr
+        )) {
+        return false;
+    }
 
         // ================= GPU -> CPU =================
+
+        const double download_start =
+            profiling ? glfwGetTime() : 0.0;
 
         if (!cuda_framebuffer.download(
                 host_pixels,
@@ -1599,32 +1625,53 @@ int main() {
             return false;
         }
 
-        // ================= CPU -> OpenGL =================
+        if (profiling) {
 
-        // 确保使用纹理单元 0
+            // glfwGetTime 返回秒，乘以 1000 转换为毫秒
+            profile.download_ms =
+                (glfwGetTime() - download_start) * 1000.0;
+
+            // 当前 HDR 图像的数据量
+            profile.image_bytes =
+                host_pixels.size() * sizeof(float3);
+        }
+
+        // ================= CPU -> OpenGL =================
         glActiveTexture(GL_TEXTURE0);
+        const double upload_start = profiling ? glfwGetTime() : 0.0;
 
         if (!cuda_image.upload(
                 host_pixels.data(),
                 trace_camera.image_width,
                 trace_camera.image_height
             )) {
-            error_message = "Failed to upload CUDA HDR image.";
+
+            error_message =
+                "Failed to upload CUDA HDR image.";
+
             return false;
         }
 
-        std::printf(
-            "CUDA rendered: %d x %d, %d spp, "
-            "depth %d, scale %.0f%%\n",
-
-            trace_camera.image_width,
-            trace_camera.image_height,
-
-            cuda_settings.spp,
-            cuda_settings.max_depth,
-
-            resolution_scale * 100.0f
-        );
+        if (profiling) {
+            // 等待 OpenGL 完成已提交的工作
+            glFinish();
+            profile.upload_ms =
+                (glfwGetTime() - upload_start) * 1000.0;
+        }
+        else{
+            std::printf(
+                "CUDA rendered: %d x %d, %d spp, "
+                "depth %d, scale %.0f%%\n",
+    
+                trace_camera.image_width,
+                trace_camera.image_height,
+    
+                cuda_settings.spp,
+                cuda_settings.max_depth,
+    
+                resolution_scale * 100.0f
+            );
+        }
 
         return true;
     };
@@ -2189,6 +2236,22 @@ int main() {
         }
 
         // ================= 判断是否需要重新渲染 =================
+        // P 键强制重新渲染并测量性能
+        profiling = frame.was_key_pressed(key_code::P);
+        if (profiling) {
+            // 清空上一次的性能数据
+            profile = {};
+
+            // 强制让旧图像缓存失效
+            cuda_image_valid = false;
+
+            // 等待之前的 OpenGL 绘制完成
+            // 避免上一帧的任务影响本次测量
+            glFinish();
+
+            // 开始测量端到端渲染耗时
+            profile_start_time = glfwGetTime();
+        }
 
         const bool need_render =
             !cuda_image_valid ||
@@ -2306,6 +2369,88 @@ int main() {
 
         // 将最终结果显示到窗口
         glfwSwapBuffers(window);
+        // ================= 输出性能测试报告 =================
+        if (use_cuda && profiling) {
+            // 从开始渲染到窗口交换缓冲区返回
+            profile.total_ms =
+                (glfwGetTime() - profile_start_time) * 1000.0;
+
+            // 单张图像大小，单位 MiB
+            const double image_mib =
+                static_cast<double>(profile.image_bytes)
+                / (1024.0 * 1024.0);
+
+            // D2H 有效带宽，单位 GB/s
+            const double download_bandwidth =
+                profile.download_ms > 0.0
+                ? profile.image_bytes /
+                    (profile.download_ms * 1.0e6)
+                : 0.0;
+
+            // OpenGL 上传有效带宽，单位 GB/s
+            const double upload_bandwidth =
+                profile.upload_ms > 0.0
+                ? profile.image_bytes /
+                    (profile.upload_ms * 1.0e6)
+                : 0.0;
+
+            // 单次完整更新耗时对应的理论更新率
+            const double update_rate =
+                profile.total_ms > 0.0
+                ? 1000.0 / profile.total_ms
+                : 0.0;
+
+            // 数据中转耗时占比
+            const double transfer_percentage =
+                profile.total_ms > 0.0
+                ? (profile.download_ms + profile.upload_ms)
+                    / profile.total_ms * 100.0
+                : 0.0;
+
+            std::printf(
+                "\n"
+                "========== CUDA Render Profile ==========\n"
+                "Resolution       : %d x %d\n"
+                "SPP              : %d\n"
+                "Max Depth        : %d\n"
+                "HDR Image Size   : %.2f MiB\n"
+                "-----------------------------------------\n"
+                "Kernel Time      : %.4f ms\n"
+                "D2H Time         : %.4f ms\n"
+                "GL Upload Time   : %.4f ms\n"
+                "End-to-End Time  : %.4f ms\n"
+                "-----------------------------------------\n"
+                "D2H Bandwidth    : %.2f GB/s\n"
+                "Upload Bandwidth : %.2f GB/s\n"
+                "Transfer Ratio   : %.2f %%\n"
+                "Update Rate      : %.2f Hz\n"
+                "VSync            : %s\n"
+                "=========================================\n\n",
+
+                cuda_image.width(),
+                cuda_image.height(),
+
+                cuda_settings.spp,
+                cuda_settings.max_depth,
+
+                image_mib,
+
+                profile.kernel_ms,
+                profile.download_ms,
+                profile.upload_ms,
+                profile.total_ms,
+
+                download_bandwidth,
+                upload_bandwidth,
+                transfer_percentage,
+                update_rate,
+
+                vsync_enabled ? "ON" : "OFF"
+            );
+
+            // 本次性能测试结束
+            profiling = false;
+        }
 
         // ================= 实时性能统计 =================
 
