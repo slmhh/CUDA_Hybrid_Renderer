@@ -34,9 +34,9 @@
 #include "../../src/gpu/cuda/device_scene.cuh"
 #include "../../src/gpu/cuda/device_framebuffer.cuh"
 #include "../../src/rendering/path_tracer/renderer.cuh"
+#include "../../src/core/render_benchmark.hpp"
 
 #include <cstring>
-
 #include <cstdio>
 #include <algorithm>
 #include <vector>
@@ -64,19 +64,6 @@ struct solid_object{
     float metallic;         // 金属度
 };
 
-struct path_trace_settings{
-    int spp = 8;
-    int max_depth = 6;
-    float resolution_scale = 0.5f;
-};
-
-struct path_trace_profile{
-    float kernel_ms = 0.0f;     // GPU 路径追踪耗时
-    double download_ms = 0.0;   // CUDA 显存到 CPU 内存下载耗时
-    double upload_ms = 0.0;     // CPU 内存到 OpenGL 纹理上传耗时
-    double total_ms = 0.0;      // 端到端显示耗时
-    size_t image_bytes = 0;     // 单张 HDR 图像大小，单位字节
-};
 
 // 将已有的 CPU Mesh 转换为 OpenGL 所需的顶点和索引格式
 static void convert_to_gl_mesh_data(
@@ -1147,6 +1134,9 @@ int main() {
     // CUDA Kernel 性能计时器
     cuda_timer kernel_timer;
 
+    // 自动化性能测试管理器
+    render_benchmark benchmark;
+
     // 保存本次性能测量结果
     path_trace_profile profile{};
 
@@ -1598,7 +1588,8 @@ int main() {
         trace_camera.initialize();
 
         // ================= 启动 CUDA Kernel =================
-
+        // 记录 CPU 侧渲染调用起点
+        const double render_cpu_start = profiling ? glfwGetTime() : 0.0;
         if (!render_path_trace(
             trace_camera,
             gpu_scene.view,
@@ -1610,8 +1601,15 @@ int main() {
             profiling ? &kernel_timer : nullptr,
             profiling ? &profile.kernel_ms : nullptr
         )) {
-        return false;
-    }
+            return false;
+        }
+
+        // CPU 侧测量包含 Kernel 提交和同步等待
+        if (profiling) {
+            profile.render_cpu_ms =
+                (glfwGetTime() - render_cpu_start)
+                * 1000.0;
+        }
 
         // ================= GPU -> CPU =================
 
@@ -1676,10 +1674,99 @@ int main() {
         return true;
     };
 
+    // 测试完成或取消后恢复原始渲染状态
+    auto restore_benchmark = [&]() {
+
+        // 恢复原始渲染配置
+        cuda_settings = benchmark.saved_settings();
+
+        // 恢复垂直同步
+        vsync_enabled = benchmark.saved_vsync();
+
+        glfwSwapInterval(
+            vsync_enabled ? 1 : 0
+        );
+
+        // 原来的测试图像已经不再适用
+        cuda_image_valid = false;
+
+        profiling = false;
+
+        // 重置测试状态
+        benchmark.reset();
+
+        // 避免测试耗时影响正常 FPS 统计
+        last_time = glfwGetTime();
+
+        stats.reset(last_time);
+    };
+
     // ===================== 主循环 =========================
     while(!glfwWindowShouldClose(window)){
         glfwPollEvents();
-        const input_frame frame = app_input.consume_frame();
+        input_frame frame = app_input.consume_frame();
+        // ================= 自动化 Benchmark =================
+        if (frame.was_key_pressed(key_code::B)) {
+            // 测试期间再次按 B，取消测试
+            if (benchmark.running()) {
+                std::printf("Benchmark cancelled.\n");
+                restore_benchmark();
+                continue;
+            }
+
+            // 只允许在 CUDA 模式下开始测试
+            if (mode == render_mode::path_tracing) {
+                int width = 0;
+                int height = 0;
+
+                glfwGetFramebufferSize(
+                    window,
+                    &width,
+                    &height
+                );
+
+                if (width > 0 && height > 0) {
+                    // 保存原始配置并启动状态机
+                    benchmark.start(
+                        cuda_settings,
+                        vsync_enabled,
+                        width,
+                        height
+                    );
+
+                    // 性能测试期间关闭垂直同步
+                    vsync_enabled = false;
+
+                    glfwSwapInterval(0);
+                }
+            }
+            else {
+
+                std::printf(
+                    "Switch to CUDA mode before benchmarking.\n"
+                );
+            }
+        }
+
+        // 测试期间冻结场景和手动参数输入
+        if (benchmark.running()) {
+
+            // 保留 ESC 退出功能
+            if (frame.is_key_down(key_code::ESCAPE)) {
+
+                restore_benchmark();
+
+                glfwSetWindowShouldClose(window, true);
+
+                break;
+            }
+
+            // 清空本帧交互输入，防止相机和模型变化
+            frame = {};
+
+            // 应用当前测试配置
+            cuda_settings = benchmark.settings();
+        }
 
         // ================= 渲染模式切换 =================
 
@@ -1997,6 +2084,22 @@ int main() {
             &current_fb_height
         );
 
+        // 测试过程中窗口尺寸变化会破坏实验条件
+        if (benchmark.running() &&
+            benchmark.window_changed(
+                current_fb_width,
+                current_fb_height
+            )) {
+
+            std::printf(
+                "Benchmark cancelled: window size changed.\n"
+            );
+
+            restore_benchmark();
+
+            continue;
+        }
+
         // 最小化时暂停渲染和性能统计
         if (current_fb_width <= 0 || current_fb_height <= 0) {
 
@@ -2225,6 +2328,20 @@ int main() {
                     cuda_error.c_str()
                 );
 
+                // 测试失败时恢复原有配置
+                if (benchmark.running()) {
+                    restore_benchmark();
+                }
+
+                profiling = false;
+
+                // 测试失败时恢复原有配置
+                if (benchmark.running()) {
+                    restore_benchmark();
+                }
+
+                profiling = false;
+
                 // 构建失败时回到 OpenGL 模式
                 mode = render_mode::rasterization;
                 stats.reset(glfwGetTime());
@@ -2236,8 +2353,8 @@ int main() {
         }
 
         // ================= 判断是否需要重新渲染 =================
-        // P 键强制重新渲染并测量性能
-        profiling = frame.was_key_pressed(key_code::P);
+        // 手动单次测试，或者自动化连续测试
+        profiling = benchmark.running() || frame.was_key_pressed(key_code::P);
         if (profiling) {
             // 清空上一次的性能数据
             profile = {};
@@ -2374,6 +2491,29 @@ int main() {
             // 从开始渲染到窗口交换缓冲区返回
             profile.total_ms =
                 (glfwGetTime() - profile_start_time) * 1000.0;
+
+            // ================= 自动 Benchmark 统计 =================
+            if (benchmark.running()) {
+                // 提交本次性能数据并推进状态机
+                benchmark.submit(
+                    profile,
+                    cuda_image.width(),
+                    cuda_image.height()
+                );
+
+                profiling = false;
+
+                // 所有测试配置完成
+                if (benchmark.finished()) {
+
+                    benchmark.print_report();
+
+                    restore_benchmark();
+                }
+
+                // 自动测试期间跳过原来的单次 P 键报告
+                continue;
+            }
 
             // 单张图像大小，单位 MiB
             const double image_mib =
