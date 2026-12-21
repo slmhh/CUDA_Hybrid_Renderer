@@ -63,6 +63,12 @@ struct solid_object{
     float metallic;         // 金属度
 };
 
+struct path_trace_settings{
+    int spp = 8;
+    int max_depth = 6;
+    float resolution_scale = 0.5f;
+};
+
 
 // 将已有的 CPU Mesh 转换为 OpenGL 所需的顶点和索引格式
 static void convert_to_gl_mesh_data(
@@ -1124,9 +1130,11 @@ int main() {
     int cached_width = 0;
     int cached_height = 0;
 
-    // 交互预览使用较低的采样数
-    constexpr int cuda_spp = 8;
-    constexpr int cuda_max_depth = 6;
+    // 当前路径追踪配置
+    path_trace_settings cuda_settings;
+
+    // 默认配置，用于恢复初始参数
+    const path_trace_settings default_cuda_settings{};
 
     // 全屏三角形需要一个有效的 VAO
     // 顶点位置由 gl_VertexID 生成，无需 VBO
@@ -1512,11 +1520,11 @@ int main() {
             static_cast<float>(framebuffer_width)
             / static_cast<float>(framebuffer_height);
 
-        // 限制预览分辨率，降低交互时的渲染开销
+        // 根据用户设置动态调整内部渲染分辨率
         const float resolution_scale = std::min({
-            1.0f,
-            960.0f / framebuffer_width,
-            540.0f / framebuffer_height
+            cuda_settings.resolution_scale,
+            1920.0f / framebuffer_width,
+            1080.0f / framebuffer_height
         });
 
         const int render_width = std::max(
@@ -1563,8 +1571,8 @@ int main() {
         trace_camera.defocus_angle = 0.0f;
 
         // 路径追踪参数
-        trace_camera.samples_per_pixel = cuda_spp;
-        trace_camera.max_depth = cuda_max_depth;
+        trace_camera.samples_per_pixel = cuda_settings.spp;
+        trace_camera.max_depth = cuda_settings.max_depth;
 
         // 计算相机坐标系、图像高度和像素步长
         trace_camera.initialize();
@@ -1606,11 +1614,16 @@ int main() {
         }
 
         std::printf(
-            "CUDA rendered: %d x %d, %d spp, depth %d\n",
+            "CUDA rendered: %d x %d, %d spp, "
+            "depth %d, scale %.0f%%\n",
+
             trace_camera.image_width,
             trace_camera.image_height,
-            cuda_spp,
-            cuda_max_depth
+
+            cuda_settings.spp,
+            cuda_settings.max_depth,
+
+            resolution_scale * 100.0f
         );
 
         return true;
@@ -1645,6 +1658,103 @@ int main() {
         // 当前帧是否使用 CUDA
         const bool use_cuda =
             mode == render_mode::path_tracing;
+
+        // ================= CUDA 路径追踪参数控制 =================
+        if (use_cuda) {
+            // 保存修改前的参数，用于判断是否需要重新渲染
+            const path_trace_settings previous_settings =
+                cuda_settings;
+
+            // ================= SPP 控制 =================
+            // 1 键：采样数减半
+            if (frame.was_key_pressed(key_code::NUM_1)) {
+
+                cuda_settings.spp = std::max(
+                    1,
+                    cuda_settings.spp / 2
+                );
+            }
+
+            // 2 键：采样数翻倍
+            if (frame.was_key_pressed(key_code::NUM_2)) {
+
+                cuda_settings.spp = std::min(
+                    1024,
+                    cuda_settings.spp * 2
+                );
+            }
+
+            // ================= 路径深度控制 =================
+
+            // 3 键：减少一次路径迭代
+            if (frame.was_key_pressed(key_code::NUM_3)) {
+
+                cuda_settings.max_depth = std::max(
+                    1,
+                    cuda_settings.max_depth - 1
+                );
+            }
+
+            // 4 键：增加一次路径迭代
+            if (frame.was_key_pressed(key_code::NUM_4)) {
+
+                cuda_settings.max_depth = std::min(
+                    32,
+                    cuda_settings.max_depth + 1
+                );
+            }
+
+            // ================= 分辨率控制 =================
+
+            // 5 键：降低内部渲染分辨率
+            if (frame.was_key_pressed(key_code::NUM_5)) {
+
+                cuda_settings.resolution_scale = std::max(
+                    0.25f,
+                    cuda_settings.resolution_scale - 0.25f
+                );
+            }
+
+            // 6 键：提高内部渲染分辨率
+            if (frame.was_key_pressed(key_code::NUM_6)) {
+
+                cuda_settings.resolution_scale = std::min(
+                    1.0f,
+                    cuda_settings.resolution_scale + 0.25f
+                );
+            }
+
+            // ================= 恢复默认参数 =================
+
+            if (frame.was_key_pressed(key_code::NUM_0)) {
+
+                cuda_settings = default_cuda_settings;
+            }
+
+            // ================= 参数变化检测 =================
+
+            const bool settings_changed =
+                previous_settings.spp != cuda_settings.spp ||
+
+                previous_settings.max_depth !=
+                    cuda_settings.max_depth ||
+
+                previous_settings.resolution_scale !=
+                    cuda_settings.resolution_scale;
+
+            if (settings_changed) {
+
+                // 路径追踪结果已经失效，需要重新渲染
+                cuda_image_valid = false;
+
+                std::printf(
+                    "CUDA settings: %d spp, depth %d, scale %.0f%%\n",
+                    cuda_settings.spp,
+                    cuda_settings.max_depth,
+                    cuda_settings.resolution_scale * 100.0f
+                );
+            }
+        }
 
         // 按下鼠标中键，循环切换材质调试视图
         if (!use_cuda && frame.was_mouse_pressed(mouse_button::MIDDLE)) {
@@ -2204,40 +2314,74 @@ int main() {
 
             char title[512] = {};
 
-            std::snprintf(
-                title,
-                sizeof(title),
+            // CUDA 模式显示路径追踪参数
+            if (use_cuda) {
 
-                "CUDA Hybrid Renderer | %s | %dx%d"
-                " | Display %.1f FPS | %.2f ms"
-                " | %zu Tris | %u Draws"
-                " | EV %.1f | TM %s | VSync %s",
+                std::snprintf(
+                    title,
+                    sizeof(title),
 
-                // 当前渲染后端和显示模式
-                use_cuda
-                    ? "CUDA Path Tracing"
-                    : debug_mode_names[debug_mode],
+                    "CUDA Hybrid Renderer | CUDA Path Tracing"
+                    " | %dx%d"
+                    " | %d SPP"
+                    " | Depth %d"
+                    " | Scale %.0f%%"
+                    " | Display %.1f FPS"
+                    " | EV %.1f"
+                    " | TM %s",
 
-                // 实际帧缓冲分辨率
-                current_fb_width,
-                current_fb_height,
+                    // 实际 CUDA 输出分辨率
+                    cuda_image.width(),
+                    cuda_image.height(),
 
-                // 平均 FPS 和帧耗时
-                stats.fps(),
-                stats.frame_time_ms(),
+                    // 当前路径追踪参数
+                    cuda_settings.spp,
+                    cuda_settings.max_depth,
 
-                // 场景几何复杂度
-                scene_triangle_count,
-                draw_call_count,
+                    // 根据实际输出宽度计算缩放比例
+                    100.0 * cuda_image.width() / current_fb_width,
 
-                // 后处理状态
-                exposure_ev,
-                tone_mapping_enabled ? "ON" : "OFF",
+                    stats.fps(),
+                    exposure_ev,
 
-                // 垂直同步设置
-                vsync_enabled ? "ON" : "OFF"
-            );
+                    tone_mapping_enabled ? "ON" : "OFF"
+                );
+            }
+            else {
+                std::snprintf(
+                    title,
+                    sizeof(title),
 
+                    "CUDA Hybrid Renderer | %s | %dx%d"
+                    " | Display %.1f FPS | %.2f ms"
+                    " | %zu Tris | %u Draws"
+                    " | EV %.1f | TM %s | VSync %s",
+
+                    // 当前渲染后端和显示模式
+                    use_cuda
+                        ? "CUDA Path Tracing"
+                        : debug_mode_names[debug_mode],
+
+                    // 实际帧缓冲分辨率
+                    current_fb_width,
+                    current_fb_height,
+
+                    // 平均 FPS 和帧耗时
+                    stats.fps(),
+                    stats.frame_time_ms(),
+
+                    // 场景几何复杂度
+                    scene_triangle_count,
+                    draw_call_count,
+
+                    // 后处理状态
+                    exposure_ev,
+                    tone_mapping_enabled ? "ON" : "OFF",
+
+                    // 垂直同步设置
+                    vsync_enabled ? "ON" : "OFF"
+                );
+            }
             // 更新 GLFW 窗口标题
             glfwSetWindowTitle(window, title);
         }
