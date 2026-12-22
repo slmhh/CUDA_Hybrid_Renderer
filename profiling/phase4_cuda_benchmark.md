@@ -1,6 +1,6 @@
 # 阶段四 | CUDA 路径追踪与 OpenGL 显示性能基线
 
-[返回阶段四计划](../plan/plan4.md) · [渲染主循环](../../examples/basic/nailong_gl.cu) · [自动测试实现](../../src/core/render_benchmark.hpp)
+[返回阶段四计划](../docs/plan/plan4.md) · [渲染主循环](../examples/basic/nailong_gl.cu) · [自动测试实现](../src/core/render_benchmark.hpp)
 
 ## 结论
 
@@ -32,7 +32,7 @@
 
 ### 计时范围
 
-1. **Kernel** 使用 [CUDA Event](../../src/gpu/cuda/cuda_timer.cuh) 测量 [render_mesh](../../src/rendering/path_tracer/renderer.cuh) 前后两个事件的时间差。
+1. **Kernel** 使用 [CUDA Event](../src/gpu/cuda/cuda_timer.cuh) 测量 [render_mesh](../src/rendering/path_tracer/renderer.cuh) 前后两个事件的时间差。
 2. **CPU Wait** 使用 GLFW 时钟包围整个 `render_path_trace()` 调用，包含缓冲区尺寸检查、Kernel 提交、同步和事件读数。它与 Kernel 覆盖同一段工作，两列不能相加。
 3. **D2H** 包围 `cuda_framebuffer.download()`，包括主机数组尺寸调整和同步显存下载。
 4. **Upload** 从 `cuda_image.upload()` 调用前计到 `glFinish()` 返回，包括纹理更新、驱动调用和同步等待。
