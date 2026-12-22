@@ -1,62 +1,14 @@
 #ifndef CAMERA_CUH
 #define CAMERA_CUH
 
-#include"../../gpu/cuda/useful.cuh"
-#include"../../geometry/hittable_list.cuh"
-#include"light.cuh"
-#include "../../materials/scatter.cuh"
-#include "color.cuh"
+#include "../../geometry/ray.cuh"
+#include "../../gpu/cuda/useful.cuh"
+#include "../../gpu/cuda/random.cuh"
 
-// 只计算当前 PBR 顶点的直接光，不含路径吞吐量
-__device__ inline color estimate_direct_light(
-    const hittable_list& world, 
-    const sphere_light& light, 
-    const surface_parameters& surface,
-    const hit_record& rec, 
-    const vec3& to_viewer, 
-    bool can_continue, 
-    curandState* state
-) {
-    const light_sample sample = sample_sphere_area_light(light,rec.p,state);
-    const vec3 normal = unit_vector(rec.normal);
-    const float n_dot_l = dot(normal,sample.direction);
-    if(!sample.valid || !(sample.pdf_solid_angle > 0.0f) || !(n_dot_l > 0.0f)){
-        return color(0, 0, 0);
-    }
-
-    ray shadow;
-    interval segment;
-    hit_record blocker;
-    if(!make_shadow_ray(rec,sample,shadow,segment) ||
-        hit(world,shadow,segment,blocker)) {
-        return color(0,0,0);
-    }
-
-    const color& base_color = surface.base_color;
-    const float metallic = surface.metallic;
-    const float roughness = surface.roughness;
-    const vec3 view = unit_vector(to_viewer);
-    
-    const color brdf = cook_torrance_brdf(
-        normal,view,sample.direction,base_color,metallic,roughness
-    );
-
-    // 最后一跳只有光源采样这一种估计，权重为 1
-    float weight = 1.0f;
-    if (can_continue){
-        const float bsdf_pdf = pbr_mixture_pdf(
-            normal,view,sample.direction,metallic,roughness
-        );
-        // 与 scatter 中 PBR 分支的最低有效 PDF 保持一致
-        if(bsdf_pdf > 1e-8f){
-            weight = power_heuristic(sample.pdf_solid_angle,bsdf_pdf);
-        }
-    }
-    return sample.radiance * brdf * (n_dot_l * weight / sample.pdf_solid_angle);
-}
-
+// 相机只计算成像几何和生成射线,修改视角、分辨率或姿态后需重新 initialize()
+// 保留现有渲染配置字段，由调用方读取采样数和深度上限
 struct camera{
-    float aspect_ratio     = 16.0 / 9.0;   // 图片长宽比
+    float aspect_ratio      = 16.0 / 9.0;   // 图片长宽比
     int image_width         = 400;          // 图片宽度
     int samples_per_pixel   = 10;           // 每个像素采样次数
     int max_depth           = 10;           // 路径最多执行的求交次数，包含相机射线
@@ -111,7 +63,7 @@ struct camera{
         // 计算左上角像素的位置
         vec3 viewport_upper_left = camera_center - viewport_u / 2 - viewport_v / 2 - (focus_dist * w);
         pixel00_loc = viewport_upper_left + 0.5 * (pixel_delta_u + pixel_delta_v);
-        // 计算相机失焦盘的基向量。
+        // 计算相机失焦盘的基向量
         float defocus_radius = focus_dist * tanf(degrees_to_radians(defocus_angle / 2));
         defocus_disk_u = u * defocus_radius;
         defocus_disk_v = v * defocus_radius;
@@ -119,7 +71,7 @@ struct camera{
 
     
     __device__ ray get_ray(int i,int j,curandState* state) const {
-        // 返回(i,j)像素的一个随机采样，起源于相机的失焦盘。
+        // 返回(i,j)像素的一个随机采样，起源于相机的失焦盘
         vec3 pixel_center = pixel00_loc + (i * pixel_delta_u) + (j * pixel_delta_v);
         vec3 pixel_sample = pixel_center + pixel_sample_square(state);
         // vec3 ray_origin = camera_center;
@@ -134,104 +86,9 @@ struct camera{
         return (px * pixel_delta_u) + (py * pixel_delta_v);
     }
     __device__ point3 defocus_disk_sample(curandState* state) const {
-        // 返回相机失焦盘中的一个随机点。
+        // 返回相机失焦盘中的一个随机点
         point3 p = random_in_unit_disk(state);
         return camera_center + (p.x * defocus_disk_u) + (p.y * defocus_disk_v);
-    }
-    
-    __device__ color ray_color(
-        const ray& r_in, 
-        const hittable_list& world,
-        const sphere_light& area_light,
-        int depth, 
-        curandState* state
-    ){
-        ray r = r_in;
-        color accumulated(1.0,1.0,1.0);
-        color radiance(0.0f,0.0f,0.0f);
-        
-        point3 previous_scattering_point(0.0f, 0.0f, 0.0f);
-        float previous_scattering_pdf = 0.0f;
-        bool previous_bounce_was_pbr = false;
-
-        for(int d = 0;d < depth;d++){
-            hit_record rec;
-            if(!hit(world,r,interval(eps,infinity),rec)){
-                vec3 unit_direction = unit_vector(r.direction);
-                float a = 0.5f * (unit_direction.y + 1.0f);
-                color sky = (1.0f - a) * color(1.0f, 1.0f, 1.0f) + a * color(0.5f, 0.7f, 1.0f);
-                return radiance + accumulated * sky;
-            }
-
-            ray scattered;
-            color attenuation;
-            const material& hit_material = world.materials[rec.material_index];
-            
-            float emission_weight = 1.0f;
-
-            // 若上一跳来自 PBR，使用 MIS 降低“BRDF 命中光源”这条路径的权重
-            if(d > 0 &&
-                previous_bounce_was_pbr &&
-                hit_material.emission.length_squared() > 0.0f){
-                const float light_pdf = sphere_area_light_pdf(
-                    area_light,
-                    previous_scattering_point,
-                    rec.p
-                );
-
-                // 这是上一跳的 BSDF 样本，即使当前是最后一跳也要保留互补权重。
-                emission_weight = power_heuristic(previous_scattering_pdf,light_pdf);
-            }
-
-            radiance += accumulated * hit_material.emission * emission_weight;
-
-            // depth 限制可查询的路径顶点数，最后一个顶点仍累加自发光和直接光
-            const bool can_continue = d + 1 < depth;
-            // 每次命中最多解析一次 PBR 贴图
-            surface_parameters surface;
-            if(hit_material.type == PBR){
-                surface = resolve_pbr_surface(hit_material,rec);
-                radiance += accumulated * estimate_direct_light(
-                    world,area_light,surface,rec,-r.direction,can_continue,state
-                );
-            }
-
-            // 没有下一次求交就不再采样 BSDF
-            if(!can_continue){
-                return radiance;
-            }
-
-            float scattering_pdf = 0.0f;
-            if(!scatter(
-                    hit_material,
-                    surface,
-                    r,
-                    rec,
-                    attenuation,
-                    scattered,
-                    scattering_pdf,
-                    state
-                )){
-                return radiance;
-            }
-
-            previous_scattering_point = rec.p;
-            previous_scattering_pdf = scattering_pdf;
-            previous_bounce_was_pbr = (hit_material.type == PBR);
-
-            accumulated = accumulated * attenuation;
-            r = scattered;
-
-            // 俄罗斯轮盘赌算法
-            float p = fmaxf(accumulated.x,fmaxf(accumulated.y,accumulated.z));
-            if(d > 10 && p < 0.05f){ // 前10次不执行，避免噪点出现过早
-                if(random_float(state) > p){
-                    return radiance;
-                }
-                accumulated = accumulated / p;
-            }
-        }
-        return radiance;
     }
 };
 

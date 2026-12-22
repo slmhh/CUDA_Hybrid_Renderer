@@ -1,5 +1,5 @@
 #include "../src/materials/scatter.cuh"
-#include "../src/rendering/path_tracer/camera.cuh"
+#include "../src/rendering/path_tracer/integrator.cuh"
 #include "../src/gpu/cuda/device_scene.cuh"
 #include "../src/gpu/cuda/device_framebuffer.cuh"
 
@@ -15,7 +15,7 @@ constexpr int samples = 128;
 
 // 只看原点处一块白色粗糙金属。相机沿 -Z 观察，黑壳隔绝天空。
 // x、y、z 分别保存仅光源采样、仅 BSDF 采样、两者 MIS 的线性红通道。
-__global__ void integrate(camera cam, hittable_list world, sphere_light light,
+__global__ void integrate(hittable_list world, sphere_light light,
                           float3* output, int count, int seed) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= threads) return;
@@ -27,9 +27,9 @@ __global__ void integrate(camera cam, hittable_list world, sphere_light light,
     const sphere_light disabled;
     float3 sum = make_float3(0, 0, 0);
     for (int s = 0; s < count; ++s) {
-        sum.x += cam.ray_color(eye, world, light,    1, &rng).x;
-        sum.y += cam.ray_color(eye, world, disabled, 2, &rng).x;
-        sum.z += cam.ray_color(eye, world, light,    2, &rng).x;
+        sum.x += trace_path(eye, world, light,    1, &rng).x;
+        sum.y += trace_path(eye, world, disabled, 2, &rng).x;
+        sum.z += trace_path(eye, world, light,    2, &rng).x;
     }
     output[i] = sum;
 }
@@ -100,10 +100,8 @@ bool test_direct(bool blocked, device_framebuffer& frame, int seed) {
         return false;
     }
 
-    camera cam;
-    cam.initialize();
     const int count = blocked ? 4 : samples;
-    integrate<<<threads / 128, 128>>>(cam, gpu.view, light, frame.data(), count, seed);
+    integrate<<<threads / 128, 128>>>(gpu.view, light, frame.data(), count, seed);
     std::vector<float3> data;
     if (!read_results(frame, data)) return false;
 

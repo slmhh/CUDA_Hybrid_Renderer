@@ -1,6 +1,7 @@
 #include "../../src/rendering/color_space.cuh"
 #include "../../src/gpu/cuda/useful.cuh"
 #include "../../src/rendering/path_tracer/camera.cuh"
+#include "../../src/rendering/path_tracer/integrator.cuh"
 #include "../../src/geometry/mesh.cuh"
 #include "../../src/geometry/hittable_list.cuh"
 #include "../../src/acceleration/bvh_builder.cuh"
@@ -14,7 +15,7 @@
 #include <string>
 #include <vector>
 
-// 每个 CUDA 线程渲染一个像素；相机对像素进行多次随机采样并累计路径颜色。
+// 每个 CUDA 线程渲染一个像素；相机生成射线，积分器计算每个样本的路径颜色。
 __global__ void render_mesh(
     float3* __restrict__ output,
     camera cam,
@@ -35,7 +36,7 @@ __global__ void render_mesh(
     color pixel_color(0.0f, 0.0f, 0.0f);
     for (int sample = 0; sample < cam.samples_per_pixel; ++sample) {
         const ray camera_ray = cam.get_ray(x, y, &random_state);
-        pixel_color += cam.ray_color(
+        pixel_color += trace_path(
             camera_ray,
             world,
             {},

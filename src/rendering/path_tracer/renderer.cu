@@ -1,8 +1,10 @@
 #include "renderer.cuh"
+#include "integrator.cuh"
 #include <cuda_runtime.h>
 #include <curand_kernel.h>
 
-// Kernel 只在此处生成，其他编译单元通过 render_path_trace 调用。
+namespace {
+// 每个线程负责一个像素，使用同一随机数状态依次生成相机射线和路径样本。
 __global__ void render_mesh(
     float3* __restrict__ output,
     camera cam,
@@ -24,7 +26,7 @@ __global__ void render_mesh(
     color pixel_color(0.0f, 0.0f, 0.0f);
     for (int sample = 0; sample < cam.samples_per_pixel; ++sample){
         const ray camera_ray = cam.get_ray(x, y, &random_state);
-        pixel_color += cam.ray_color(
+        pixel_color += trace_path(
             camera_ray,
             world,
             area_light,
@@ -43,6 +45,7 @@ __global__ void render_mesh(
         pixel_color.z * inv_spp
     );
 }
+} // namespace
 
 bool render_path_trace(
     const camera& cam,
