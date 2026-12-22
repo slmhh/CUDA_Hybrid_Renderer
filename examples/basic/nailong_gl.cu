@@ -1068,6 +1068,7 @@ int main() {
             "u_debug_mode"
         );
 
+    int exit_code = 0;
     // 限制 OpenGL Mesh 的生命周期
 {
     // HDR 离屏渲染目标
@@ -1522,9 +1523,7 @@ int main() {
         int framebuffer_height,
         std::string& error_message
     ) -> bool {
-
         // ================= 设置预览分辨率 =================
-
         // 保持原始窗口宽高比
         const float aspect =
             static_cast<float>(framebuffer_width)
@@ -1699,6 +1698,49 @@ int main() {
         last_time = glfwGetTime();
 
         stats.reset(last_time);
+    };
+
+    // CUDA 场景构建或渲染失败时，恢复到可交互的 OpenGL 模式。
+    // stage 用于标识失败阶段，error_message 保存具体错误信息。
+    auto fallback_to_rasterization = [&](
+        const char* stage,
+        const std::string& error_message
+    ) {
+        // 输出失败原因，方便定位 CUDA 错误
+        std::fprintf(
+            stderr,
+            "CUDA %s failed: %s\n",
+            stage,
+            error_message.c_str()
+        );
+
+        // 自动测试期间发生错误，需要恢复原始渲染参数和 VSync
+        if (benchmark.running()) {
+            std::fprintf(
+                stderr,
+                "Benchmark aborted due to CUDA failure.\n"
+            );
+
+            restore_benchmark();
+        }
+        else {
+            // 普通渲染或单次性能测试失败
+            profiling = false;
+            cuda_image_valid = false;
+
+            // 避免失败耗时影响后续帧率统计
+            last_time = glfwGetTime();
+            stats.reset(last_time);
+        }
+
+        // 回退到 OpenGL 光栅化
+        mode = render_mode::rasterization;
+
+        // 立即更新窗口标题，避免仍然显示 CUDA 模式
+        glfwSetWindowTitle(
+            window,
+            "OpenGL Rasterization"
+        );
     };
 
     // ===================== 主循环 =========================
@@ -2118,6 +2160,15 @@ int main() {
                 current_fb_width,
                 current_fb_height
             )) {
+            
+            std::fprintf(
+                stderr,
+                "Failed to resize HDR framebuffer to %d x %d.\n",
+                current_fb_width,
+                current_fb_height
+            );
+
+            exit_code = 1;
             break;
         }
 
@@ -2313,38 +2364,13 @@ int main() {
         std::string cuda_error;
 
         // ================= 更新 CUDA 场景 =================
-
-        if (model_changed) {
-
+        if(model_changed){
             // 旧场景和旧图像已经失效
             cuda_scene_ready = false;
             cuda_image_valid = false;
 
-            if (!rebuild_cuda_scene(model, cuda_error)) {
-
-                std::fprintf(
-                    stderr,
-                    "CUDA scene failed: %s\n",
-                    cuda_error.c_str()
-                );
-
-                // 测试失败时恢复原有配置
-                if (benchmark.running()) {
-                    restore_benchmark();
-                }
-
-                profiling = false;
-
-                // 测试失败时恢复原有配置
-                if (benchmark.running()) {
-                    restore_benchmark();
-                }
-
-                profiling = false;
-
-                // 构建失败时回到 OpenGL 模式
-                mode = render_mode::rasterization;
-                stats.reset(glfwGetTime());
+            if(!rebuild_cuda_scene(model, cuda_error)){
+                fallback_to_rasterization("scene rebuild",cuda_error);
                 continue;
             }
 
@@ -2376,23 +2402,14 @@ int main() {
             resolution_changed;
 
         if (need_render) {
-
             cuda_image_valid = false;
 
-            if (!render_cuda_image(
+            if(!render_cuda_image(
                     current_fb_width,
                     current_fb_height,
                     cuda_error
-                )) {
-
-                std::fprintf(
-                    stderr,
-                    "CUDA rendering failed: %s\n",
-                    cuda_error.c_str()
-                );
-
-                mode = render_mode::rasterization;
-                stats.reset(glfwGetTime());
+            )){
+                fallback_to_rasterization("rendering",cuda_error);
                 continue;
             }
 
@@ -2556,6 +2573,7 @@ int main() {
                 "HDR Image Size   : %.2f MiB\n"
                 "-----------------------------------------\n"
                 "Kernel Time      : %.4f ms\n"
+                "Host Call Time   : %.4f ms\n"
                 "D2H Time         : %.4f ms\n"
                 "GL Upload Time   : %.4f ms\n"
                 "End-to-End Time  : %.4f ms\n"
@@ -2576,6 +2594,7 @@ int main() {
                 image_mib,
 
                 profile.kernel_ms,
+                profile.render_cpu_ms,
                 profile.download_ms,
                 profile.upload_ms,
                 profile.total_ms,
@@ -2685,5 +2704,5 @@ int main() {
     glfwDestroyWindow(window);
     glfwTerminate();
 
-    return 0;
+    return exit_code;
 }

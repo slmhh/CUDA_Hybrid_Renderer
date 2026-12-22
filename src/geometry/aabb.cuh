@@ -32,19 +32,39 @@ struct aabb{
     }
 
     __host__ __device__ bool hit(const ray& r,interval ray_t) const {
+        if(ray_t.min > ray_t.max){
+            return false;
+        }
+
         for(int a = 0;a < 3;a++){
-            float invD = 1 / r.direction[a];
-            float orig = r.origin[a];
-            float t0 = (axis(a).min - orig) * invD;
-            float t1 = (axis(a).max - orig) * invD;
-            if(invD < 0){
-                float tmp = t0;
-                t0 = t1;
-                t1 = tmp;
+            const interval& slab = axis(a);
+            const float origin = r.origin[a];
+            const float direction = r.direction[a];
+
+            if(slab.min > slab.max){
+                return false;
             }
-            if(t0 > ray_t.min) ray_t.min = t0;
-            if(t1 < ray_t.max) ray_t.max = t1;
-            if(ray_t.max <= ray_t.min){
+
+            if(direction == 0.0f){
+                if(!slab.contains(origin)){
+                    return false;
+                }
+                continue;
+            }
+
+            float t_near = (slab.min - origin) / direction;
+            float t_far  = (slab.max - origin) / direction;
+
+            if(t_near > t_far){
+                const float tmp = t_near;
+                t_near = t_far;
+                t_far  = tmp;    
+            }
+
+            ray_t.min = fmaxf(ray_t.min,t_near);
+            ray_t.max = fminf(ray_t.max,t_far);
+
+            if(ray_t.max < ray_t.min){
                 return false;
             }
         }

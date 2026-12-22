@@ -161,7 +161,7 @@ class render_benchmark{
                 "Resolution",
                 "SPP",
                 "Kernel",
-                "CPU Wait",
+                "Host Call",
                 "D2H",
                 "Upload",
                 "Total",
