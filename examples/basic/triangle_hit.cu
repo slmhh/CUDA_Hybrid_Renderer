@@ -451,9 +451,9 @@ int main() {
     );
 
     // 失败时停止后续步骤，避免为错误结果报告加速比。
-    if (!validate_bvh(gpu_scene.view, frame, grid, block) ||
+    if (!validate_bvh(gpu_scene.view(), frame, grid, block) ||
         !save_image(frame, "triangle_hit.ppm") ||
-        !benchmark_bvh(gpu_scene.view, frame, grid, block)) {
+        !benchmark_bvh(gpu_scene.view(), frame, grid, block)) {
         return 1;
     }
     return 0;

@@ -735,18 +735,14 @@ static bool show_cuda_image(
 
 int main() {
     const auto start_time = std::chrono::steady_clock::now();
-    // 加载图片
-    int texture_width = 0;
-    int texture_height = 0;
+    // 场景只借用该贴图，所有者必须活到最后一次渲染结束。
+    device_texture ground_owner;
     int source_channels = 0;
-    unsigned char* loaded_texture_pixels = nullptr;
     std::string texture_error;
 
     if(!load_and_upload_rgba_texture(
             nailong_scene_config::ground_texture_path,
-            loaded_texture_pixels,
-            texture_width,
-            texture_height,
+            ground_owner,
             source_channels,
             nullptr,
             texture_error
@@ -755,16 +751,12 @@ int main() {
         return 1;
     }
 
-    cuda_device_buff device_texture_pixels(loaded_texture_pixels);
-    gpu_texture_image ground_texture;
-    ground_texture.pixels = device_texture_pixels.get();
-    ground_texture.width = texture_width;
-    ground_texture.height = texture_height;
+    const auto ground_texture = ground_owner.view();
 
     std::printf(
         "成功加载图片: %d x %d, 通道数: %d\n",
-        texture_width,
-        texture_height,
+        ground_texture.width,
+        ground_texture.height,
         source_channels
     );
 
@@ -891,7 +883,7 @@ int main() {
         std::fprintf(stderr,"GPU scene上传失败: %s\n",upload_error.c_str());
         return 1;
     }
-    hittable_list world = gpu_scene.view;
+    hittable_list world = gpu_scene.view();
 
     // 提高分辨率和每像素随机采样数，降低轮廓边缘的锯齿与采样噪声。
     camera cam;

@@ -27,7 +27,7 @@ bool check_gpu(const device_scene& gpu, bool spheres_only = false) {
     std::string error;
     std::vector<float3> data;
     if (!frame.resize(2, 1, error)) return false;
-    probe<<<1, 2>>>(gpu.view, frame.data());
+    probe<<<1, 2>>>(gpu.view(), frame.data());
     if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess ||
         !frame.download(data, error)) return false;
     return data[0].x == 1 && data[0].y == 0 && data[0].z == 2 &&
@@ -74,13 +74,13 @@ int main() {
 
     check("geometry invalidates BVH", scene.add_sphere(point3(8,0,-2),1,a) >= 0 &&
           !scene.ready() && !gpu.upload(scene,error) && !error.empty());
-    check("old GPU scene survives rejection", gpu.view.count == 2 && check_gpu(gpu));
+    check("old GPU scene survives rejection", gpu.view().count == 2 && check_gpu(gpu));
     check("rebuild", scene.build_acceleration() && gpu.upload(scene,error) &&
-          gpu.view.count == 3 && check_gpu(gpu));
+          gpu.view().count == 3 && check_gpu(gpu));
 
     scene_builder spheres;
     spheres.add_sphere(point3(-2,0,-3), 1, material{});
     check("sphere-only GPU scene", spheres.build_acceleration() &&
-          gpu.upload(spheres,error) && gpu.view.vertices == nullptr && check_gpu(gpu,true));
+          gpu.upload(spheres,error) && gpu.view().vertices == nullptr && check_gpu(gpu,true));
     return failed == 0 ? 0 : 1;
 }

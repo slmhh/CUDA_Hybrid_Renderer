@@ -101,7 +101,7 @@ bool test_direct(bool blocked, device_framebuffer& frame, int seed) {
     }
 
     const int count = blocked ? 4 : samples;
-    integrate<<<threads / 128, 128>>>(gpu.view, light, frame.data(), count, seed);
+    integrate<<<threads / 128, 128>>>(gpu.view(), light, frame.data(), count, seed);
     std::vector<float3> data;
     if (!read_results(frame, data)) return false;
 

@@ -8,13 +8,13 @@
 #include "../materials/material.cuh"
 
 struct hittable_list{
-    shape* objects;
-    material* materials;
+    const shape* objects;
+    const material* materials;
     const vertex* vertices;
     int count;
     int material_count;
     
-    bvh_node* bvh_nodes;
+    const bvh_node* bvh_nodes;
     int bvh_count;
 
     __host__ __device__ hittable_list()

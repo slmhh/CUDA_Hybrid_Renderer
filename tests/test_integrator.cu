@@ -52,7 +52,7 @@ int main() {
     if (scene.add_sphere(cam.lookfrom, 5.0f,
                          make_emissive_lambertian(color(0, 0, 0), emission)) < 0 ||
         !scene.build_acceleration() || !gpu.upload(scene, error) ||
-        !render_path_trace(cam, gpu.view, disabled, seed, frame, error) ||
+        !render_path_trace(cam, gpu.view(), disabled, seed, frame, error) ||
         !frame.download(second, error)) {
         std::fprintf(stderr, "Emission render failed: %s\n", error.c_str());
         return 1;

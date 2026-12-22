@@ -8,42 +8,30 @@
 #include <cstdio>
 #include <string>
 #include <vector>
-#include <cuda_runtime.h>
+#include <utility>
 
 // 一组 OBJ/MTL 材质贴图；对象析构时释放持有的 GPU 纹理。
 struct obj_material_texture_set {
-    std::vector<gpu_texture_image> base_color;
-    std::vector<gpu_texture_image> roughness;
-    std::vector<gpu_texture_image> metallic;
+    std::vector<device_texture> base_color;
+    std::vector<device_texture> roughness;
+    std::vector<device_texture> metallic;
+
+    obj_material_texture_set(const obj_material_texture_set&) = delete;
+    obj_material_texture_set& operator=(const obj_material_texture_set&) = delete;
+    obj_material_texture_set(obj_material_texture_set&&) noexcept = default;
+    obj_material_texture_set& operator=(obj_material_texture_set&&) noexcept = default;
 
     explicit obj_material_texture_set(size_t material_count)
         : base_color(material_count),
           roughness(material_count),
-          metallic(material_count) {}
+          metallic(material_count){}
 
-    ~obj_material_texture_set() {
-        release();
-    }
-
-    obj_material_texture_set(const obj_material_texture_set&) = delete;
-    obj_material_texture_set& operator=(const obj_material_texture_set&) = delete;
-
-    void release() {
-        release_group(base_color);
-        release_group(roughness);
-        release_group(metallic);
-    }
-
-private:
-    static void release_group(std::vector<gpu_texture_image>& textures) {
-        for (gpu_texture_image& texture : textures) {
-            if (texture.pixels != nullptr) {
-                cudaFree(texture.pixels);
-                texture.pixels = nullptr;
+    // 保留材质槽位，释放每个槽位中的像素，允许随后重试加载。
+    void release() noexcept {
+        for(auto* group : {&base_color, &roughness, &metallic}){
+            for(auto& texture : *group){
+                texture = device_texture{};
             }
-
-            texture.width = 0;
-            texture.height = 0;
         }
     }
 };
@@ -54,21 +42,23 @@ inline bool load_obj_material_textures(
     const std::string& base_directory,
     obj_material_texture_set& output,
     std::string& error_message
-) {
+){
     const size_t count = obj_materials.size();
 
-    if (output.base_color.size() != count ||
+    if(output.base_color.size() != count ||
         output.roughness.size() != count ||
-        output.metallic.size() != count) {
+        output.metallic.size() != count){
         error_message = "OBJ material texture set has an incorrect size.";
         return false;
     }
 
+    // 整组贴图全部成功后再替换，失败时临时贴图随 next 自动释放。
+    obj_material_texture_set next(count);
     // 加载一张可选贴图；空名称表示这个材质没有对应贴图。
     auto load_texture = [&](const std::string& texture_name,
-                            gpu_texture_image& output_texture,
+                            device_texture& output_texture,
                             const char* texture_type) -> bool {
-        if (texture_name.empty()) {
+        if(texture_name.empty()){
             return true;
         }
 
@@ -77,15 +67,13 @@ inline bool load_obj_material_textures(
         texture_channel_stats red_stats;
         std::string texture_error;
 
-        if (!load_and_upload_rgba_texture(
+        if(!load_and_upload_rgba_texture(
                 path,
-                output_texture.pixels,
-                output_texture.width,
-                output_texture.height,
+                output_texture,
                 source_channels,
                 &red_stats,
                 texture_error
-            )) {
+            )){
             error_message = std::string("Failed to load ") +
                 texture_type + " texture " + path + ": " + texture_error;
             return false;
@@ -103,63 +91,62 @@ inline bool load_obj_material_textures(
             "Loaded %s texture: %s (%d x %d)\n",
             texture_type,
             path.c_str(),
-            output_texture.width,
-            output_texture.height
+            output_texture.view().width,
+            output_texture.view().height
         );
 
         return true;
     };
 
-    for (size_t i = 0; i < count; ++i) {
-        if (!load_texture(
+    for (size_t i = 0; i < count; ++i){
+        if(!load_texture(
                 obj_materials[i].diffuse_texname,
-                output.base_color[i],
+                next.base_color[i],
                 "Base Color"
-            )) {
-            output.release();
+            )){
             return false;
         }
     }
 
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; ++i){
         const tinyobj::material_t& material = obj_materials[i];
 
-        // 兼容 roughness 贴图的新字段和旧式高光贴图字段。
+        // 兼容 roughness 贴图的新字段和旧式高光贴图字段
         const std::string& roughness_name =
             !material.roughness_texname.empty()
                 ? material.roughness_texname
                 : material.specular_highlight_texname;
 
-        // 兼容 metallic、reflection，以及此模型使用的 map_refl。
+        // 兼容 metallic、reflection，以及此模型使用的 map_refl
         std::string metallic_name =
             !material.metallic_texname.empty()
                 ? material.metallic_texname
                 : material.reflection_texname;
 
-        if (metallic_name.empty()) {
+        if(metallic_name.empty()){
             const auto legacy_metallic =
                 material.unknown_parameter.find("map_refl");
 
-            if (legacy_metallic != material.unknown_parameter.end()) {
+            if(legacy_metallic != material.unknown_parameter.end()){
                 metallic_name = legacy_metallic->second;
             }
         }
 
-        if (!load_texture(
+        if(!load_texture(
                 roughness_name,
-                output.roughness[i],
+                next.roughness[i],
                 "Roughness"
             ) ||
             !load_texture(
                 metallic_name,
-                output.metallic[i],
+                next.metallic[i],
                 "Metallic"
-            )) {
-            output.release();
+            )){
             return false;
         }
     }
 
+    output = std::move(next);
     error_message.clear();
     return true;
 }
@@ -170,10 +157,10 @@ inline bool convert_obj_materials(
     const obj_material_texture_set& textures,
     std::vector<material>& output,
     std::string& error_message
-) {
+){
     const size_t count = obj_materials.size();
 
-    // 每种贴图的指针、宽度和高度都必须与 OBJ 材质数量对应。
+    // 每种贴图的指针、宽度和高度都必须与 OBJ 材质数量对应
     if(textures.base_color.size() != count ||
         textures.roughness.size() != count ||
         textures.metallic.size() != count){
@@ -184,7 +171,7 @@ inline bool convert_obj_materials(
     output.clear();
     output.reserve(count);
 
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < count; ++i){
         const tinyobj::material_t& source = obj_materials[i];
 
         const color diffuse_color(
@@ -195,8 +182,8 @@ inline bool convert_obj_materials(
 
         material converted = make_pbr_material(diffuse_color);
 
-        const gpu_texture_image& base = textures.base_color[i];
-        if (base.pixels != nullptr) {
+        const auto base = textures.base_color[i].view();
+        if(base.pixels != nullptr){
             converted.use_image_texture = true;
             converted.image_pixels = base.pixels;
             converted.image_width = base.width;
@@ -220,12 +207,12 @@ inline bool convert_obj_materials(
             1.0f
         );
 
-        const gpu_texture_image& roughness = textures.roughness[i];
+        const auto roughness = textures.roughness[i].view();
         converted.roughness_pixels = roughness.pixels;
         converted.roughness_width = roughness.width;
         converted.roughness_height = roughness.height;
 
-        const gpu_texture_image& metallic = textures.metallic[i];
+        const auto metallic = textures.metallic[i].view();
         converted.metallic_pixels = metallic.pixels;
         converted.metallic_width = metallic.width;
         converted.metallic_height = metallic.height;

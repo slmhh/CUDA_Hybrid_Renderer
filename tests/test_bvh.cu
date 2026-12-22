@@ -297,7 +297,7 @@ int main() {
     ) {
         const bool success = check_bvh(
             name,
-            gpu_scene.view,
+            gpu_scene.view(),
             device_result,
             r,
             range,
@@ -432,7 +432,7 @@ int main() {
     deep.back().shape_start = 1;
 
     // 只替换局部视图的节点数组，图元和材质仍由 gpu_scene 持有。
-    hittable_list deep_world = gpu_scene.view;
+    hittable_list deep_world = gpu_scene.view();
     deep_world.bvh_count = static_cast<int>(deep.size());
     const auto bytes = deep.size() * sizeof(bvh_node);
     bvh_node* device_nodes = nullptr;

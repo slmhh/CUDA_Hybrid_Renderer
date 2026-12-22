@@ -1582,7 +1582,7 @@ int main() {
         const double render_cpu_start = profiling ? glfwGetTime() : 0.0;
         if (!render_path_trace(
             trace_camera,
-            gpu_scene.view,
+            gpu_scene.view(),
             area_light,
             2026ULL,
             cuda_framebuffer,
