@@ -6,12 +6,59 @@
 #include"light.cuh"
 #include<iostream>
 
+// 只计算当前 PBR 顶点的直接光，不含路径吞吐量
+__device__ inline color estimate_direct_light(
+    const hittable_list& world, 
+    const sphere_light& light, 
+    const material& mat,
+    const hit_record& rec, 
+    const vec3& to_viewer, 
+    bool can_continue, 
+    curandState* state
+) {
+    const light_sample sample = sample_sphere_area_light(light,rec.p,state);
+    const vec3 normal = unit_vector(rec.normal);
+    const float n_dot_l = dot(normal,sample.direction);
+    if(!sample.valid || !(sample.pdf_solid_angle > 0.0f) || !(n_dot_l > 0.0f)){
+        return color(0, 0, 0);
+    }
+
+    ray shadow;
+    interval segment;
+    hit_record blocker;
+    if(!make_shadow_ray(rec,sample,shadow,segment) ||
+        hit(world,shadow,segment,blocker)) {
+        return color(0,0,0);
+    }
+
+    color base_color;
+    float metallic,roughness;
+    get_pbr_surface_parameters(mat,rec,base_color,metallic,roughness);
+    const vec3 view = unit_vector(to_viewer);
+    
+    const color brdf = cook_torrance_brdf(
+        normal,view,sample.direction,base_color,metallic,roughness
+    );
+
+    // 最后一跳只有光源采样这一种估计，权重为 1
+    float weight = 1.0f;
+    if (can_continue){
+        const float bsdf_pdf = pbr_mixture_pdf(
+            normal,view,sample.direction,metallic,roughness
+        );
+        // 与 scatter 中 PBR 分支的最低有效 PDF 保持一致
+        if(bsdf_pdf > 1e-8f){
+            weight = power_heuristic(sample.pdf_solid_angle,bsdf_pdf);
+        }
+    }
+    return sample.radiance * brdf * (n_dot_l * weight / sample.pdf_solid_angle);
+}
 
 struct camera{
     float aspect_ratio     = 16.0 / 9.0;   // 图片长宽比
     int image_width         = 400;          // 图片宽度
     int samples_per_pixel   = 10;           // 每个像素采样次数
-    int max_depth           = 10;           // 光线最多散射次数（递归最大深度）
+    int max_depth           = 10;           // 路径最多执行的求交次数，包含相机射线
     float vfov     = 90;               // 垂直视角(视场)
     point3 lookfrom = point3(0,0,-1);   // 相机查看的位置  
     point3 lookat   = point3(0,0,0);    // 相机正在看的点
@@ -131,97 +178,24 @@ struct camera{
                     rec.p
                 );
 
-                const float bsdf_pdf = previous_scattering_pdf;
-                const float bsdf_pdf_squared = bsdf_pdf * bsdf_pdf;
-                const float light_pdf_squared = light_pdf * light_pdf;
-                const float weight_sum = bsdf_pdf_squared + light_pdf_squared;
-
-                if (weight_sum > 1e-12f) {
-                    emission_weight = bsdf_pdf_squared / weight_sum;
-                }
+                // 这是上一跳的 BSDF 样本，即使当前是最后一跳也要保留互补权重。
+                emission_weight = power_heuristic(previous_scattering_pdf, light_pdf);
             }
 
             radiance += accumulated * hit_material.emission * emission_weight;
-            
+
+            // depth 限制可查询的路径顶点数。最后一个顶点仍累加自发光和直接光。
+            const bool can_continue = d + 1 < depth;
             if (hit_material.type == PBR) {
-            color base_color;
-            float metallic;
-            float roughness;
-
-            get_pbr_surface_parameters(
-                hit_material,
-                rec,
-                base_color,
-                metallic,
-                roughness
-            );
-
-            const vec3 normal = unit_vector(rec.normal);
-            const vec3 view_direction = unit_vector(-r.direction);
-            const light_sample sampled_light =
-                sample_sphere_area_light(area_light, rec.p, state);
-
-            if (sampled_light.valid &&
-                sampled_light.distance > 2.0f * eps) {
-                const float n_dot_l =
-                    fmaxf(dot(normal, sampled_light.direction), 0.0f);
-
-                if (n_dot_l > 0.0f) {
-                    // 从表面稍微移开起点，避免阴影光线立即命中当前表面。
-                    const ray shadow_ray(
-                        rec.p + eps * normal,
-                        sampled_light.direction
-                    );
-
-                    hit_record blocker;
-                    const bool occluded = hit(
-                        world,
-                        shadow_ray,
-                        interval(eps, sampled_light.distance - eps),
-                        blocker
-                    );
-
-                    if (!occluded && sampled_light.pdf_solid_angle > 1e-8f) {
-                        const color brdf = cook_torrance_brdf(
-                            normal,
-                            view_direction,
-                            sampled_light.direction,
-                            base_color,
-                            metallic,
-                            roughness
-                        );
-
-                        const float bsdf_pdf = pbr_mixture_pdf(
-                            normal,
-                            view_direction,
-                            sampled_light.direction,
-                            metallic,
-                            roughness
-                        );
-
-                        const float light_pdf_squared =
-                            sampled_light.pdf_solid_angle *
-                            sampled_light.pdf_solid_angle;
-                        const float bsdf_pdf_squared = bsdf_pdf * bsdf_pdf;
-                        const float weight_sum =
-                            light_pdf_squared + bsdf_pdf_squared;
-
-                        const float light_weight =
-                            weight_sum > 1e-12f
-                                ? light_pdf_squared / weight_sum
-                                : 1.0f;
-
-                        const color direct_light =
-                            sampled_light.radiance *
-                            brdf *
-                            (n_dot_l * light_weight /
-                            sampled_light.pdf_solid_angle);
-
-                        radiance += accumulated * direct_light;
-                    }
-                }
+                radiance += accumulated * estimate_direct_light(
+                    world, area_light, hit_material, rec, -r.direction, can_continue, state
+                );
             }
-        }
+
+            // 没有下一次求交就不再采样 BSDF，也不消耗多余的随机数。
+            if (!can_continue) {
+                return radiance;
+            }
 
             float scattering_pdf = 0.0f;
             if (!scatter(

@@ -521,6 +521,10 @@ __device__ inline bool scatter(const material& mat,
             if (scatter_direction.near_zero()){
                 scatter_direction = rec.normal;
             }
+            // 漫反射不能穿到真实几何表面的下方
+            if(dot(rec.geometric_normal, scatter_direction) <= 0.0f){
+                return false;
+            }
             scattered = ray(rec.p, scatter_direction);
 
             const vec3 outgoing = unit_vector(scattered.direction);
@@ -576,7 +580,8 @@ __device__ inline bool scatter(const material& mat,
             vec3 reflected = reflect(unit_vector(r_in.direction), rec.normal);
             scattered = ray(rec.p, reflected + mat.fuzz * random_unit_vector(state));
             attenuation = mat.albedo;
-            return dot(scattered.direction, rec.normal) > 0.0f;
+            return dot(scattered.direction, rec.normal) > 0.0f &&
+                   dot(scattered.direction, rec.geometric_normal) > 0.0f;
         }
         case DIELECTRIC:{
             attenuation = color(1.0f, 1.0f, 1.0f);
@@ -643,8 +648,8 @@ __device__ inline bool scatter(const material& mat,
 
             const float n_dot_l = fmaxf(dot(normal, light_direction), 0.0f);
 
-            // 镜面采样可能把方向反射到表面以下；该样本没有贡献。
-            if (n_dot_l <= 0.0f) {
+            // 着色法线决定 BRDF，几何法线限制不透明反射的合法半球
+            if (n_dot_l <= 0.0f || dot(rec.geometric_normal, light_direction) <= 0.0f) {
                 return false;
             }
 
