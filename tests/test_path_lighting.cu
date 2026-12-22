@@ -1,3 +1,4 @@
+#include "../src/materials/scatter.cuh"
 #include "../src/rendering/path_tracer/camera.cuh"
 #include "../src/gpu/cuda/device_scene.cuh"
 #include "../src/gpu/cuda/device_framebuffer.cuh"
@@ -47,7 +48,9 @@ __global__ void check_reflection(material mat, float3* output) {
     ray outgoing;
     color attenuation;
     float pdf;
-    const bool accepted = scatter(mat, incoming, rec, attenuation, outgoing, pdf, &rng);
+    surface_parameters surface;
+    if (mat.type == PBR) surface = resolve_pbr_surface(mat, rec);
+    const bool accepted = scatter(mat, surface, incoming, rec, attenuation, outgoing, pdf, &rng);
     const bool wrong_side = accepted && !(dot(rec.geometric_normal, outgoing.direction) > 0);
     output[i] = make_float3(accepted, wrong_side, 0);
 }

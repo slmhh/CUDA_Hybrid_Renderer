@@ -1,3 +1,4 @@
+#include "../../src/rendering/color_space.cuh"
 #include "../../src/gpu/cuda/useful.cuh"
 #include "../../src/rendering/path_tracer/camera.cuh"
 #include "../../src/geometry/mesh.cuh"

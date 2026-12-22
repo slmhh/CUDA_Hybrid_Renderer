@@ -4,14 +4,14 @@
 #include"../../gpu/cuda/useful.cuh"
 #include"../../geometry/hittable_list.cuh"
 #include"light.cuh"
-#include "../../materials/material.cuh"
+#include "../../materials/scatter.cuh"
 #include "color.cuh"
 
 // 只计算当前 PBR 顶点的直接光，不含路径吞吐量
 __device__ inline color estimate_direct_light(
     const hittable_list& world, 
     const sphere_light& light, 
-    const material& mat,
+    const surface_parameters& surface,
     const hit_record& rec, 
     const vec3& to_viewer, 
     bool can_continue, 
@@ -32,9 +32,9 @@ __device__ inline color estimate_direct_light(
         return color(0,0,0);
     }
 
-    color base_color;
-    float metallic,roughness;
-    get_pbr_surface_parameters(mat,rec,base_color,metallic,roughness);
+    const color& base_color = surface.base_color;
+    const float metallic = surface.metallic;
+    const float roughness = surface.roughness;
     const vec3 view = unit_vector(to_viewer);
     
     const color brdf = cook_torrance_brdf(
@@ -169,10 +169,10 @@ struct camera{
             
             float emission_weight = 1.0f;
 
-            // 若上一跳来自 PBR，使用 MIS 降低“BRDF 命中光源”这条路径的权重。
-            if (d > 0 &&
+            // 若上一跳来自 PBR，使用 MIS 降低“BRDF 命中光源”这条路径的权重
+            if(d > 0 &&
                 previous_bounce_was_pbr &&
-                hit_material.emission.length_squared() > 0.0f) {
+                hit_material.emission.length_squared() > 0.0f){
                 const float light_pdf = sphere_area_light_pdf(
                     area_light,
                     previous_scattering_point,
@@ -180,34 +180,38 @@ struct camera{
                 );
 
                 // 这是上一跳的 BSDF 样本，即使当前是最后一跳也要保留互补权重。
-                emission_weight = power_heuristic(previous_scattering_pdf, light_pdf);
+                emission_weight = power_heuristic(previous_scattering_pdf,light_pdf);
             }
 
             radiance += accumulated * hit_material.emission * emission_weight;
 
-            // depth 限制可查询的路径顶点数。最后一个顶点仍累加自发光和直接光。
+            // depth 限制可查询的路径顶点数，最后一个顶点仍累加自发光和直接光
             const bool can_continue = d + 1 < depth;
-            if (hit_material.type == PBR) {
+            // 每次命中最多解析一次 PBR 贴图
+            surface_parameters surface;
+            if(hit_material.type == PBR){
+                surface = resolve_pbr_surface(hit_material,rec);
                 radiance += accumulated * estimate_direct_light(
-                    world, area_light, hit_material, rec, -r.direction, can_continue, state
+                    world,area_light,surface,rec,-r.direction,can_continue,state
                 );
             }
 
-            // 没有下一次求交就不再采样 BSDF，也不消耗多余的随机数。
-            if (!can_continue) {
+            // 没有下一次求交就不再采样 BSDF
+            if(!can_continue){
                 return radiance;
             }
 
             float scattering_pdf = 0.0f;
-            if (!scatter(
+            if(!scatter(
                     hit_material,
+                    surface,
                     r,
                     rec,
                     attenuation,
                     scattered,
                     scattering_pdf,
                     state
-                )) {
+                )){
                 return radiance;
             }
 
