@@ -4,7 +4,8 @@
 #include"../../gpu/cuda/useful.cuh"
 #include"../../geometry/hittable_list.cuh"
 #include"light.cuh"
-#include<iostream>
+#include "../../materials/material.cuh"
+#include "color.cuh"
 
 // 只计算当前 PBR 顶点的直接光，不含路径吞吐量
 __device__ inline color estimate_direct_light(

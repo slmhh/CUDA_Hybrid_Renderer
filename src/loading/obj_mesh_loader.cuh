@@ -1,7 +1,6 @@
 #ifndef OBJ_MESH_LOADER_CUH
 #define OBJ_MESH_LOADER_CUH
 
-#define TINYOBJLOADER_IMPLEMENTATION
 #include "../../third_party/tiny_obj_loader.h"
 
 #include "../geometry/mesh.cuh"

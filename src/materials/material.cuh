@@ -2,6 +2,8 @@
 #define MATERIAL_CUH
 
 #include"../gpu/cuda/useful.cuh"
+#include "../geometry/hitrecord.cuh"
+#include "../rendering/path_tracer/color.cuh"
 #include "../rendering/color_space.cuh"
 
 enum MaterialType{

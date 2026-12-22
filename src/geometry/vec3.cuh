@@ -1,7 +1,8 @@
 #ifndef VEC3_CUH
 #define VEC3_CUH
 
-#include"../gpu/cuda/useful.cuh"
+#include "../gpu/cuda/random.cuh"
+#include <cmath>
 
 struct vec3{
     float x,y,z;

@@ -22,12 +22,9 @@
 
 // OBJ 模型加载
 #include "../../src/loading/obj_mesh_loader.cuh"
-#undef TINYOBJLOADER_IMPLEMENTATION
 
 // 图片解码与 GPU 纹理加载
-#define STB_IMAGE_IMPLEMENTATION
 #include "../../src/loading/texture_loader.cuh"
-#undef STB_IMAGE_IMPLEMENTATION
 
 #include "../../src/loading/obj_material_loader.cuh"
 #include "../../src/scene/scene_builder.cuh"

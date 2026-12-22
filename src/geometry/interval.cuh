@@ -2,6 +2,7 @@
 #define INTERVAL_CUH
 
 #include"../gpu/cuda/useful.cuh"
+#include <cmath>
 
 struct interval{
     float min,max;
@@ -32,6 +33,6 @@ struct interval{
     }
 };
 
-const interval interval::empty    = interval(+infinity, -infinity);
-const interval interval::universe = interval(-infinity, +infinity);
+inline const interval interval::empty    = interval(+infinity, -infinity);
+inline const interval interval::universe = interval(-infinity, +infinity);
 #endif

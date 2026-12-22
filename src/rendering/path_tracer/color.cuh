@@ -1,7 +1,8 @@
 #ifndef COLOR_CUH
 #define COLOR_CUH
 
-#include"../../gpu/cuda/useful.cuh"
+#include "../../geometry/vec3.cuh"
+#include "../../geometry/interval.cuh"
 #include<iostream>
 
 using color = vec3;
@@ -13,13 +14,13 @@ __host__ inline float linear_to_gamma(float linear_component){
     return 0;
 }
 
-__host__ void write_color(std::ostream& out,const color& pixel_color){
+__host__ inline void write_color(std::ostream& out,const color& pixel_color){
     out << int(255.999 * pixel_color.x) << ' '
         << int(255.999 * pixel_color.y) << ' '
         << int(255.999 * pixel_color.z) << '\n';
 }
 
-__host__ void write_color(std::ostream& out,const color& pixel_color,int samples_per_pixel){
+__host__ inline void write_color(std::ostream& out,const color& pixel_color,int samples_per_pixel){
     float r = pixel_color.x;
     float g = pixel_color.y;
     float b = pixel_color.z;

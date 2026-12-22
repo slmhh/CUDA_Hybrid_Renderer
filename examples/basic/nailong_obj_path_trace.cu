@@ -21,7 +21,6 @@
 #include "../../src/geometry/hittable_list.cuh"
 #include "../../src/loading/obj_mesh_loader.cuh"
 
-#define STB_IMAGE_IMPLEMENTATION
 #include "../../src/loading/texture_loader.cuh"
 #include "../../src/loading/obj_material_loader.cuh"
 

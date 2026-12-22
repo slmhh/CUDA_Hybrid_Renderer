@@ -6,7 +6,9 @@
 #include"../geometry/interval.cuh"
 #include"../geometry/hitrecord.cuh"
 #include"../gpu/cuda/useful.cuh"
-#include<algorithm>
+#include <algorithm>
+#include <cstdio>
+#include <vector>
 
 const int STACK_DEPTH = 64;
 
@@ -92,8 +94,7 @@ __host__ __device__ inline bool hit_bvh(
     return hit_anything;
 }
 
-#include<vector>
-int build_bvh(std::vector<bvh_node>& nodes,
+inline int build_bvh(std::vector<bvh_node>& nodes,
               std::vector<shape>&    shapes,
               std::vector<aabb>&     bboxes,
               const vertex* vertices,

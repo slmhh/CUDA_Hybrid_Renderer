@@ -1,4 +1,4 @@
-#include"useful.cuh"
+#include "../../src/geometry/ray.cuh"
 #include<cstdio>
 
 __device__ bool hit_sphere(const vec3& center,float radius,const ray& r){

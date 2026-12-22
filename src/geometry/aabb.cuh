@@ -1,7 +1,9 @@
 #ifndef AABB_CUH
 #define AABB_CUH
 
-#include"../gpu/cuda/useful.cuh"
+#include "interval.cuh"
+#include "ray.cuh"
+#include <cmath>
 
 struct aabb{
     interval x,y,z;
@@ -96,6 +98,6 @@ struct aabb{
     }
 };
 
-const aabb aabb::empty = aabb(interval::empty,interval::empty,interval::empty);
-const aabb aabb::universe = aabb(interval::universe,interval::universe,interval::universe);
+inline const aabb aabb::empty = aabb(interval::empty,interval::empty,interval::empty);
+inline const aabb aabb::universe = aabb(interval::universe,interval::universe,interval::universe);
 #endif

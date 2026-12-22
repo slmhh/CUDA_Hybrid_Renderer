@@ -3,6 +3,8 @@
 
 #include "../../gpu/cuda/useful.cuh"
 #include "../../geometry/hitrecord.cuh"
+#include "../../geometry/interval.cuh"
+#include "color.cuh"
 
 
 __host__ __device__ inline float power_heuristic(float pdf,float other_pdf){

@@ -4,10 +4,8 @@
 #include "../../src/geometry/hittable_list.cuh"
 #include "../../src/acceleration/bvh.cuh"
 
-#define STB_IMAGE_IMPLEMENTATION
 #include "../../third_party/stb_image.h"
 
-#define TINYOBJLOADER_IMPLEMENTATION
 #include "../../third_party/tiny_obj_loader.h"
 
 #include <chrono>
