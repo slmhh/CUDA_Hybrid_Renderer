@@ -4,7 +4,7 @@
 #include "hitrecord.cuh"
 #include "shape.cuh"
 #include "aabb.cuh"
-#include "../acceleration/bvh.cuh"
+#include "../acceleration/bvh_traversal.cuh"
 #include "../materials/material.cuh"
 
 struct hittable_list{

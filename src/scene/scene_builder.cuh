@@ -4,7 +4,7 @@
 #include "../geometry/shape.cuh"
 #include "../geometry/mesh.cuh"
 #include "../materials/material.cuh"
-#include "../acceleration/bvh.cuh"
+#include "../acceleration/bvh_builder.cuh"
 #include <climits>
 #include <cmath>
 #include <vector>

@@ -1,3 +1,5 @@
+#include "../src/acceleration/bvh_traversal.cuh"
+#include <vector>
 #include "../src/gpu/cuda/device_scene.cuh"
 
 #include <cuda_runtime.h>
@@ -86,7 +88,8 @@ bool check_bvh(
     const ray& r,
     interval ray_t,
     int expected_material,
-    float expected_t
+    float expected_t,
+    int expected_overflows = 0
 ) {
     // 当前只测试一条射线
     test_bvh_kernel<<<1, 1>>>(
@@ -160,9 +163,9 @@ bool check_bvh(
             std::fabs(result.brute_t - expected_t) <= tolerance
         );
 
-    // 当前小规模测试场景不应该发生栈溢出
+    // 正常场景不应溢出，深树用例必须触发一次暴力回退
     const bool stack_ok =
-        result.stack_overflows == 0;
+        result.stack_overflows == expected_overflows;
 
     const bool passed =
         material_ok && distance_ok && stack_ok;
@@ -410,6 +413,44 @@ int main() {
         triangle_mat,
         1.0f
     );
+
+    // 10. 右子树先出栈，沿右链向下时，所有左叶子都会留在栈里。
+    // 复用场景包围盒，确保中心射线不会提前被剪枝。
+    constexpr int depth = 64;
+    std::vector<bvh_node> deep(2 * depth + 1);
+    for (auto& node : deep) {
+        node.bbox = scene.bvh_nodes()[0].bbox;
+        node.shape_count = 1;
+    }
+    for (int i = 0; i < depth; ++i) {
+        auto& parent = deep[2 * i];
+        parent.left = 2 * i + 1;
+        parent.right = 2 * i + 2;
+        parent.shape_start = -1;
+        parent.shape_count = 0;
+    }
+    deep.back().shape_start = 1;
+
+    // 只替换局部视图的节点数组，图元和材质仍由 gpu_scene 持有。
+    hittable_list deep_world = gpu_scene.view;
+    deep_world.bvh_count = static_cast<int>(deep.size());
+    const auto bytes = deep.size() * sizeof(bvh_node);
+    bvh_node* device_nodes = nullptr;
+    bool fallback_ok = false;
+    if (cudaMalloc(&device_nodes, bytes) == cudaSuccess) {
+        if (cudaMemcpy(device_nodes, deep.data(), bytes, cudaMemcpyHostToDevice) == cudaSuccess) {
+            deep_world.bvh_nodes = device_nodes;
+            fallback_ok = check_bvh("Stack overflow fallback", deep_world, device_result,
+                                    center_ray, forward, triangle_mat, 2.0f, 1);
+        }
+        if (cudaFree(device_nodes) != cudaSuccess) fallback_ok = false;
+    }
+    if (fallback_ok) {
+        ++passed;
+    } else {
+        std::fprintf(stderr, "Deep BVH test failed.\n");
+        ++failed;
+    }
 
         // ================= 释放测试资源 =================
 

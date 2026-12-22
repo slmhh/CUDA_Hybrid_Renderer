@@ -2,7 +2,7 @@
 #include "../../src/rendering/path_tracer/camera.cuh"
 #include "../../src/geometry/mesh.cuh"
 #include "../../src/geometry/hittable_list.cuh"
-#include "../../src/acceleration/bvh.cuh"
+#include "../../src/acceleration/bvh_builder.cuh"
 
 #include "../../third_party/stb_image.h"
 
@@ -37,6 +37,7 @@ __global__ void render_mesh(
         pixel_color += cam.ray_color(
             camera_ray,
             world,
+            {},
             cam.max_depth,
             &random_state
         );

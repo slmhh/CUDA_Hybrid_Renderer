@@ -1,6 +1,6 @@
 #include "../../src/geometry/shape.cuh"
 #include "../../src/geometry/mesh.cuh"
-#include "../../src/acceleration/bvh.cuh"
+#include "../../src/acceleration/bvh_traversal.cuh"
 #include "../../src/gpu/cuda/cuda_timer.cuh"
 #include "../../src/gpu/cuda/device_framebuffer.cuh"
 #include "../../src/gpu/cuda/device_scene.cuh"

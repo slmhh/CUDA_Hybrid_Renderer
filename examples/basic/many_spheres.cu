@@ -1,7 +1,7 @@
 #include "../../src/gpu/cuda/useful.cuh"
 #include "../../src/rendering/path_tracer/camera.cuh"
 #include "../../src/geometry/hittable_list.cuh"
-#include "../../src/acceleration/bvh.cuh"
+#include "../../src/acceleration/bvh_builder.cuh"
 #include<cstdio>
 #include<chrono>
 
@@ -21,7 +21,7 @@ __global__ void render(float3* __restrict__ out,camera cam,hittable_list world,u
     color pixel_color(0.0f, 0.0f, 0.0f);
     for(int s = 0;s < cam.samples_per_pixel;s++){
         ray r = cam.get_ray(row,col,&state);
-        pixel_color += cam.ray_color(r,world,cam.max_depth,&state);
+        pixel_color += cam.ray_color(r,world,{},cam.max_depth,&state);
     }
 
     float scale = 1.0f / cam.samples_per_pixel;

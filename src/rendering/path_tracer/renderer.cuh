@@ -8,7 +8,7 @@
 
 #include <string>
 
-// 启动路径追踪。帧缓冲由调用者持有，可选计时器和结果指针需成对提供。
+// 启动路径追踪
 bool render_path_trace(
     const camera& cam,
     const hittable_list& world,
