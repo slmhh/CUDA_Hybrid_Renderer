@@ -82,7 +82,7 @@ bool test_direct(bool blocked, device_framebuffer& frame, int seed) {
     const sphere_light light(point3(0, 0, 5), 4.0f, color(8, 8, 8));
     const material black = make_lambertian(color(0, 0, 0));
     scene_builder scene;
-    scene.add_triangle(0, 1, 2, scene.add_material(white));
+    if (!scene.add_mesh(surface, {scene.add_material(white)})) return false;
     scene.add_sphere(light.center, light.radius,
                      make_emissive_lambertian(color(0, 0, 0), light.emission));
     scene.add_sphere(point3(0, 0, 0), 16.0f, black);
@@ -91,8 +91,8 @@ bool test_direct(bool blocked, device_framebuffer& frame, int seed) {
 
     device_scene gpu;
     std::string message;
-    if (!scene.build_acceleration(surface.vertices.data()) ||
-        !gpu.upload(scene, surface, message)) {
+    if (!scene.build_acceleration() ||
+        !gpu.upload(scene, message)) {
         std::fprintf(stderr, "Test scene failed: %s\n", message.c_str());
         return false;
     }

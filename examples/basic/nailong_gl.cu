@@ -1491,27 +1491,21 @@ int main() {
 
         // ================= 构建 BVH =================
 
-        if (!scene.build_acceleration(
-                world_mesh.vertices.data()
-            )) {
+        if (!scene.build_acceleration()) {
             error_message = "Failed to build CUDA BVH.";
             return false;
         }
 
         // ================= 上传 GPU =================
 
-        if (!gpu_scene.upload(
-                scene,
-                world_mesh,
-                error_message
-            )) {
+        if (!gpu_scene.upload(scene, error_message)) {
             return false;
         }
 
         std::printf(
             "CUDA scene rebuilt: %zu shapes, %zu BVH nodes\n",
-            scene.shapes.size(),
-            scene.bvh_nodes.size()
+            scene.shapes().size(),
+            scene.bvh_nodes().size()
         );
 
         return true;

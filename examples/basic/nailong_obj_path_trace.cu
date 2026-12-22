@@ -253,7 +253,7 @@ static bool add_nailong_mesh_to_scene(
         )
     );
     const int imported_material_base =
-        static_cast<int>(scene.materials.size());
+        static_cast<int>(scene.materials().size());
 
     std::vector<material> converted_obj_materials;
     std::string material_error;
@@ -269,6 +269,12 @@ static bool add_nailong_mesh_to_scene(
 
     for (const material& imported_material : converted_obj_materials) {
         scene.add_material(imported_material);
+    }
+
+    if (imported_triangle_count > scene_mesh.triangle_count() ||
+        imported_material_ids.size() != imported_triangle_count) {
+        error_message = "OBJ triangle/material count mismatch.";
+        return false;
     }
 
     std::vector<int> triangle_material_indices(
@@ -338,7 +344,7 @@ static bool build_nailong_scene(
     add_nailong_demo_objects(scene, area_light);
 
     // 使用网格顶点构建三角形包围盒和 BVH。
-    if (!scene.build_acceleration(scene_mesh.vertices.data())) {
+    if (!scene.build_acceleration()) {
         error_message = "Failed to build BVH.";
         return false;
     }
@@ -882,7 +888,7 @@ int main() {
     // 上传索引图元、共享顶点、BVH 和材质到 GPU。
     device_scene gpu_scene;
     std::string upload_error;
-    if(!gpu_scene.upload(scene,scene_mesh,upload_error)){
+    if(!gpu_scene.upload(scene, upload_error)){
         std::fprintf(stderr,"GPU scene上传失败: %s\n",upload_error.c_str());
         return 1;
     }
@@ -954,7 +960,7 @@ int main() {
     std::printf(
         "Rendered %zu mesh triangles (%zu total shapes) at %d x %d, %d spp, depth %d.\n",
         scene_mesh.triangle_count(),
-        scene.shapes.size(),
+        scene.shapes().size(),
         cam.image_width,
         cam.image_height,
         cam.samples_per_pixel,

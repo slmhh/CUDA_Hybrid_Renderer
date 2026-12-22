@@ -428,7 +428,7 @@ int main() {
     const std::vector<int> material_ids(mesh_data.triangle_count(), material_id);
     if (mesh_data.triangle_count() != target_primitive_count ||
         !scene.add_mesh(mesh_data, material_ids) ||
-        !scene.build_acceleration(mesh_data.vertices.data())) {
+        !scene.build_acceleration()) {
         std::fprintf(stderr, "Failed to build triangle grid or BVH.\n");
         return 1;
     }
@@ -437,7 +437,7 @@ int main() {
     device_scene gpu_scene;
     device_framebuffer frame;
     std::string error;
-    if (!gpu_scene.upload(scene, mesh_data, error) ||
+    if (!gpu_scene.upload(scene, error) ||
         !frame.resize(width, height, error)) {
         std::fprintf(stderr, "%s\n", error.c_str());
         return 1;

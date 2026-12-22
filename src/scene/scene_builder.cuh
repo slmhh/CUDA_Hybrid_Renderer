@@ -5,117 +5,145 @@
 #include "../geometry/mesh.cuh"
 #include "../materials/material.cuh"
 #include "../acceleration/bvh.cuh"
+#include <climits>
+#include <cmath>
+#include <vector>
 
-#include<vector>
-#include<cstddef>
+// CPU 追踪场景拥有顶点和图元
+class scene_builder {
+    std::vector<vertex> vertices_;
+    std::vector<shape> shapes_;
+    std::vector<material> materials_;
+    std::vector<bvh_node> nodes_;
 
-// CPU 端的场景构建器，集中保存图元和材质
-struct scene_builder{
-    std::vector<shape> shapes;
-    std::vector<material> materials;
-    std::vector<aabb> shape_bounds;
-    std::vector<bvh_node> bvh_nodes;
-
-    // 注册材质，返回它在材质数组中的编号
-    int add_material(const material& surface){
-        materials.push_back(surface);
-        return static_cast<int>(materials.size()) - 1;
+    static constexpr size_t max_shapes = static_cast<size_t>(INT_MAX) / 2 + 1;
+    bool valid_material(int id) const {
+        return id >= 0 && static_cast<size_t>(id) < materials_.size();
+    }
+    bool valid_vertex(int id) const {
+        return id >= 0 && static_cast<size_t>(id) < vertices_.size();
+    }
+    static bool finite_point(const point3& p) {
+        return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
     }
 
-    // 用已有材质编号创建球体，多个图元可以共用同一个材质
-    int add_sphere(
-        const point3& center,
-        float radius,
-        int material_index
-    ){
-        if(material_index < 0 || material_index >= static_cast<int>(materials.size())){
+public:
+    const auto& vertices() const {
+        return vertices_;
+    }
+    const auto& shapes() const {
+        return shapes_;
+    }
+    const auto& materials() const {
+        return materials_;
+    }
+    const auto& bvh_nodes() const {
+        return nodes_;
+    }
+    bool ready() const {
+        return !nodes_.empty() && !shapes_.empty();
+    }
+
+    int add_material(const material& surface) {
+        if (materials_.size() >= INT_MAX){
             return -1;
         }
-
-        shapes.push_back(make_sphere(center,radius,material_index));
-        return static_cast<int>(shapes.size()) - 1;
+        materials_.push_back(surface);
+        return static_cast<int>(materials_.size() - 1);
     }
 
-    // 直接传材质创建球体
-    int add_sphere(
-        const point3& center,
-        float radius,
-        const material& surface
-    ){
-        const int material_index = add_material(surface);
-        return add_sphere(center,radius,material_index);
+    int add_sphere(const point3& center, float radius, int id) {
+        if (!valid_material(id) || !finite_point(center) || !std::isfinite(radius) ||
+            radius <= 0 || shapes_.size() >= max_shapes){
+                return -1;
+        }
+        shapes_.push_back(make_sphere(center, radius, id));
+        nodes_.clear();
+        return static_cast<int>(shapes_.size() - 1);
     }
 
-    // 三角形使用顶点数组中的索引，并关联一个已有材质
-    int add_triangle(
-        int i0,
-        int i1,
-        int i2,
-        int material_index
-    ){
-        if(material_index < 0 || material_index >= static_cast<int>(materials.size())){
+    int add_sphere(const point3& center, float radius, const material& surface) {
+        const int id = add_material(surface);
+        if(id < 0){
             return -1;
         }
-
-        shapes.push_back(make_triangle(i0,i1,i2,material_index));
-        return static_cast<int>(shapes.size()) - 1;
+        const int result = add_sphere(center, radius, id);
+        if(result < 0){
+            materials_.pop_back();
+        }
+        return result;
     }
 
-    // 将网格中的每个三角形加入场景，并按三角形指定材质编号
-    bool add_mesh(
-        const mesh& source_mesh,
-        const std::vector<int>& triangle_material_indices
-    ){
-        if(!source_mesh.valid() || 
-            triangle_material_indices.size() != source_mesh.triangle_count()){
+    // 只接受已在场景中的全局顶点编号
+    int add_triangle(int a, int b, int c, int id){
+        if (!valid_material(id) || !valid_vertex(a) || !valid_vertex(b) ||
+            !valid_vertex(c) || shapes_.size() >= max_shapes){
+                return -1;
+        }
+        shapes_.push_back(make_triangle(a, b, c, id));
+        nodes_.clear();
+        return static_cast<int>(shapes_.size() - 1);
+    }
+
+    bool add_mesh(const mesh& source, const std::vector<int>& ids) {
+        const size_t count = source.triangle_count();
+        if(!source.valid() || count == 0 || ids.size() != count ||
+            count > max_shapes - shapes_.size() ||
+            source.vertices.size() > static_cast<size_t>(INT_MAX) - vertices_.size()) {
+            return false;
+        }
+        for(int id : ids){
+            if(!valid_material(id)){
                 return false;
+            }
         }
-
-        for(int material_index : triangle_material_indices){
-            if(material_index < 0 || material_index >= static_cast<int>(materials.size())){
+        for(const vertex& v : source.vertices){
+            if(!finite_point(v.position)){
                 return false;
             }
         }
 
-        shapes.reserve(shapes.size() + source_mesh.triangle_count());
-
-        for(size_t triangle_index = 0;triangle_index < source_mesh.triangle_count();triangle_index++){
-            const size_t offset = triangle_index * 3;
-            shapes.push_back(make_triangle(
-                source_mesh.indices[offset],
-                source_mesh.indices[offset + 1],
-                source_mesh.indices[offset + 2],
-                triangle_material_indices[triangle_index]
-            ));
+        // base 是新网格第一个顶点的全局编号
+        const int base = static_cast<int>(vertices_.size());
+        shapes_.reserve(shapes_.size() + count);
+        vertices_.insert(vertices_.end(), source.vertices.begin(), source.vertices.end());
+        for (size_t i = 0; i < count; ++i) {
+            const size_t k = 3 * i;
+            shapes_.push_back(make_triangle(base + source.indices[k],
+                                            base + source.indices[k + 1],
+                                            base + source.indices[k + 2], ids[i]));
         }
+        nodes_.clear();
         return true;
     }
 
-    bool build_acceleration(const vertex* vertices){
-        if(vertices == nullptr || shapes.empty()){
+    bool build_acceleration() {
+        nodes_.clear();
+        if(shapes_.empty()){
             return false;
         }
 
-        shape_bounds.clear();
-        bvh_nodes.clear();
-
-        shape_bounds.reserve(shapes.size());
-        for(const shape& object : shapes){
-            shape_bounds.push_back(shape_bbox(object,vertices));
+        std::vector<aabb> bounds;
+        bounds.reserve(shapes_.size());
+        for (const shape& s : shapes_) {
+            if(!valid_material(s.material_index)){
+                return false;
+            }
+            if(s.type == TRIANGLE && (!valid_vertex(s.tri.i0) ||
+                !valid_vertex(s.tri.i1) || !valid_vertex(s.tri.i2))){
+                    return false;
+            }
+            bounds.push_back(shape_bbox(s, vertices_.data()));
         }
 
-        bvh_nodes.reserve(shapes.size() * 2);
-
-        const int root_index = ::build_bvh(
-            bvh_nodes,
-            shapes,
-            shape_bounds,
-            vertices,
-            0,
-            static_cast<int>(shapes.size())
-        );
-
-        return root_index == 0 && !bvh_nodes.empty();
+        std::vector<bvh_node> built;
+        built.reserve(2 * shapes_.size() - 1);
+        if(::build_bvh(built, shapes_, bounds, vertices_.data(), 0,
+            static_cast<int>(shapes_.size())) != 0 || built.empty()){
+            return false;
+        }
+        nodes_.swap(built);
+        return true;
     }
 };
 

@@ -220,7 +220,7 @@ int main() {
     );
 
     // 添加三角形和球体
-    if (scene.add_triangle(0, 1, 2, triangle_mat) < 0 ||
+    if (!scene.add_mesh(test_mesh, {triangle_mat}) ||
         scene.add_sphere(
             point3(0.5f, 0.5f, -5.0f),
             1.0f,
@@ -232,15 +232,15 @@ int main() {
     }
 
     // 构建 CPU 端 BVH
-    if (!scene.build_acceleration(test_mesh.vertices.data())) {
+    if (!scene.build_acceleration()) {
         std::fprintf(stderr, "BVH build failed.\n");
         return 1;
     }
 
     std::printf(
         "Shapes: %zu, BVH nodes: %zu\n\n",
-        scene.shapes.size(),
-        scene.bvh_nodes.size()
+        scene.shapes().size(),
+        scene.bvh_nodes().size()
     );
 
         // ================= 上传 GPU 场景 =================
@@ -250,7 +250,7 @@ int main() {
 
     std::string error_message;
 
-    if (!gpu_scene.upload(scene, test_mesh, error_message)) {
+    if (!gpu_scene.upload(scene, error_message)) {
 
         std::fprintf(
             stderr,
