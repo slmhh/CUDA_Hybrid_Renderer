@@ -10,25 +10,12 @@
 
 #include "../../src/platform/gl_window.hpp"
 #include "../../src/rendering/rasterizer/raster_renderer.hpp"
-#include "../../src/rendering/display/gl_image_texture.hpp"
+#include "../../src/rendering/display/path_trace_session.cuh"
 #include "../../src/rendering/display/post_process_pass.hpp"
 
-// CUDA 基础工具
-#include "../../src/gpu/cuda/useful.cuh"
-#include "../../src/gpu/cuda/cuda_timer.cuh"
-
-// OBJ 模型加载
 #include "../../src/loading/mesh_converter.cuh"
-
-
-#include "../../src/loading/material_converter.cuh"
-#include "../../src/scene/scene_builder.cuh"
-#include "../../src/gpu/cuda/device_scene.cuh"
-#include "../../src/gpu/cuda/device_framebuffer.cuh"
-#include "../../src/rendering/path_tracer/renderer.cuh"
 #include "../../src/core/render_benchmark.hpp"
 
-#include <cstring>
 #include <cstdio>
 #include <algorithm>
 #include <vector>
@@ -259,28 +246,6 @@ int main() {
     // 默认使用 OpenGL 光栅化
     render_mode mode = render_mode::rasterization;
 
-    // ================= CUDA 渲染资源 =================
-
-    // 持有 OBJ 材质对应的 GPU 纹理
-    obj_material_texture_set cuda_textures(
-        source.materials.size()
-    );
-
-    // 已转换的 CUDA 材质
-    std::vector<material> cuda_materials;
-
-    // GPU 场景，包括几何、材质和 BVH
-    device_scene gpu_scene;
-
-    // CUDA 路径追踪输出缓冲区
-    device_framebuffer cuda_framebuffer;
-
-    // 用于在 OpenGL 中显示 CUDA 渲染结果
-    gl_image_texture cuda_image;
-
-    // CUDA 到 OpenGL 的 CPU 中转缓冲区
-    std::vector<float3> host_pixels;
-
     // CUDA 球形面光源
     const sphere_light area_light(
         point3(0.0f, 3.0f, 0.0f),
@@ -288,32 +253,11 @@ int main() {
         color(4.0f, 4.0f, 4.0f)
     );
 
-    // ================= CUDA 缓存状态 =================
-
-    // GPU 场景是否已经成功构建
-    bool cuda_scene_ready = false;
-
-    // 当前 CUDA 图像是否有效
-    bool cuda_image_valid = false;
-
-    // 上一次构建 BVH 时使用的模型矩阵
-    math3d::mat4 cached_model{};
-
-    // 上一次路径追踪时使用的视图矩阵
-    math3d::mat4 cached_view{};
-
-    // 上一次路径追踪对应的窗口尺寸
-    int cached_width = 0;
-    int cached_height = 0;
-
     // 当前路径追踪配置
     path_trace_settings cuda_settings;
 
     // 默认配置，用于恢复初始参数
     const path_trace_settings default_cuda_settings{};
-
-    // CUDA Kernel 性能计时器
-    cuda_timer kernel_timer;
 
     // 自动化性能测试管理器
     render_benchmark benchmark;
@@ -323,9 +267,6 @@ int main() {
 
     // 当前是否执行性能测量
     bool profiling = false;
-
-    // 记录端到端计时起点
-    double profile_start_time = 0.0;
 
     // 初始曝光补偿为 0 档，亮度倍率为 1
     float exposure_ev = 0.0f;
@@ -409,351 +350,9 @@ int main() {
         "Metallic"
     };
 
-    // 构建 CUDA 场景并上传到 GPU
-    // 仅在首次进入 CUDA 或模型发生变换时调用
-    auto rebuild_cuda_scene = [&](
-        const math3d::mat4& model,
-        std::string& error_message
-    ) -> bool {
-
-        // ================= 加载 OBJ 材质 =================
-
-        // 贴图只需要加载一次
-        if (cuda_materials.empty()) {
-
-            if (!upload_obj_material_textures(
-                    source.materials,
-                    cuda_textures,
-                    error_message
-                )) {
-                return false;
-            }
-
-            if (!convert_obj_materials(
-                    source.materials,
-                    cuda_textures,
-                    cuda_materials,
-                    error_message
-                )) {
-                cuda_textures.release();
-                cuda_materials.clear();
-                return false;
-            }
-        }
-
-        // ================= 创建 CPU 场景 =================
-
-        scene_builder scene;
-
-        // 复制原始 Mesh，避免反复修改原始顶点
-        mesh world_mesh = converted.geometry;
-
-        // 保留每个三角形关联的材质编号
-        std::vector<int> material_ids =
-            converted.triangle_material_ids;
-
-        // 按照 OBJ 材质顺序注册
-        for (const material& mat : cuda_materials) {
-            scene.add_material(mat);
-        }
-
-        // 没有指定材质的三角形使用默认材质
-        const int default_material = scene.add_material(
-            make_lambertian(color(0.8f, 0.8f, 0.8f))
-        );
-
-        for (int& id : material_ids) {
-            if (id < 0 ||
-                id >= static_cast<int>(cuda_materials.size())) {
-                id = default_material;
-            }
-        }
-
-        // ================= 模型变换 =================
-
-        for (vertex& v : world_mesh.vertices) {
-
-            // 顶点位置转换到世界空间
-            const math3d::vec4 p =
-                model * math3d::vec4(
-                    v.position.x,
-                    v.position.y,
-                    v.position.z,
-                    1.0f
-                );
-
-            v.position = point3(p.x, p.y, p.z);
-
-            // 法线只受旋转和缩放影响
-            const math3d::vec4 n =
-                model * math3d::vec4(
-                    v.normal.x,
-                    v.normal.y,
-                    v.normal.z,
-                    0.0f
-                );
-
-            const vec3 transformed_normal(n.x, n.y, n.z);
-
-            if (!transformed_normal.near_zero()) {
-                v.normal = unit_vector(transformed_normal);
-            }
-        }
-
-        // ================= 添加地面和球体 =================
-
-        for (const solid_object& object : solid_objects) {
-
-            const auto& pos = object.position;
-            const auto& scale = object.scale;
-            const auto& rgb = object.base_color;
-
-            // 创建与 OpenGL 对应的 PBR 材质
-            material mat = make_pbr_material(
-                color(rgb.x, rgb.y, rgb.z)
-            );
-
-            mat.roughness = object.roughness;
-            mat.metallic = object.metallic;
-
-            if (object.type == solid_type::sphere) {
-
-                // 当前球体使用等比例缩放
-                scene.add_sphere(
-                    point3(pos.x, pos.y, pos.z),
-                    scale.x,
-                    mat
-                );
-            }
-            else {
-
-                // 创建地面的一个顶点
-                auto make_corner = [&](float x, float z) {
-
-                    vertex v(point3(
-                        pos.x + x * scale.x,
-                        pos.y,
-                        pos.z + z * scale.z
-                    ));
-
-                    // 地面法线朝上
-                    v.normal = vec3(0.0f, 1.0f, 0.0f);
-
-                    return v;
-                };
-
-                // 一个四边形由两个三角形组成
-                world_mesh.append_quad(
-                    make_corner(-1.0f, -1.0f),
-                    make_corner(-1.0f,  1.0f),
-                    make_corner( 1.0f,  1.0f),
-                    make_corner( 1.0f, -1.0f)
-                );
-
-                const int floor_material =
-                    scene.add_material(mat);
-
-                // 地面的两个三角形使用同一个材质
-                material_ids.push_back(floor_material);
-                material_ids.push_back(floor_material);
-            }
-        }
-
-        // ================= 添加球形面光源 =================
-
-        scene.add_sphere(
-            area_light.center,
-            area_light.radius,
-            make_emissive_lambertian(
-                color(0.0f, 0.0f, 0.0f),
-                area_light.emission
-            )
-        );
-
-        // ================= 添加三角形 Mesh =================
-
-        if (!scene.add_mesh(world_mesh, material_ids)) {
-            error_message = "Failed to add CUDA mesh.";
-            return false;
-        }
-
-        // ================= 构建 BVH =================
-
-        if (!scene.build_acceleration()) {
-            error_message = "Failed to build CUDA BVH.";
-            return false;
-        }
-
-        // ================= 上传 GPU =================
-
-        if (!gpu_scene.upload(scene, error_message)) {
-            return false;
-        }
-
-        std::printf(
-            "CUDA scene rebuilt: %zu shapes, %zu BVH nodes\n",
-            scene.shapes().size(),
-            scene.bvh_nodes().size()
-        );
-
-        return true;
-    };
-
-    // 根据当前相机和窗口尺寸生成 CUDA HDR 图像
-    auto render_cuda_image = [&](
-        int framebuffer_width,
-        int framebuffer_height,
-        std::string& error_message
-    ) -> bool {
-        // ================= 设置预览分辨率 =================
-        // 保持原始窗口宽高比
-        const float aspect =
-            static_cast<float>(framebuffer_width)
-            / static_cast<float>(framebuffer_height);
-
-        // 根据用户设置动态调整内部渲染分辨率
-        const float resolution_scale = std::min({
-            cuda_settings.resolution_scale,
-            1920.0f / framebuffer_width,
-            1080.0f / framebuffer_height
-        });
-
-        const int render_width = std::max(
-            1,
-            static_cast<int>(
-                framebuffer_width * resolution_scale
-            )
-        );
-
-        // ================= 同步相机 =================
-
-        const math3d::vec3 eye = cam.position();
-        const math3d::vec3 target = cam.target();
-
-        camera trace_camera;
-
-        trace_camera.image_width = render_width;
-        trace_camera.aspect_ratio = aspect;
-
-        // 使用与 OpenGL 一致的垂直视场角
-        trace_camera.vfov = fov_degrees;
-
-        // 摄像机位置
-        trace_camera.lookfrom = point3(
-            eye.x,
-            eye.y,
-            eye.z
-        );
-
-        // 摄像机观察目标
-        trace_camera.lookat = point3(
-            target.x,
-            target.y,
-            target.z
-        );
-
-        trace_camera.vup = vec3(0.0f, 1.0f, 0.0f);
-
-        // 对焦距离
-        trace_camera.focus_dist =
-            math3d::length(eye - target);
-
-        // 暂时关闭景深，使两种模式的视角一致
-        trace_camera.defocus_angle = 0.0f;
-
-        // 路径追踪参数
-        trace_camera.samples_per_pixel = cuda_settings.spp;
-        trace_camera.max_depth = cuda_settings.max_depth;
-
-        // 计算相机坐标系、图像高度和像素步长
-        trace_camera.initialize();
-
-        // ================= 启动 CUDA Kernel =================
-        // 记录 CPU 侧渲染调用起点
-        const double render_cpu_start = profiling ? glfwGetTime() : 0.0;
-        if (!render_path_trace(
-            trace_camera,
-            gpu_scene.view(),
-            area_light,
-            2026ULL,
-            cuda_framebuffer,
-            error_message,
-
-            profiling ? &kernel_timer : nullptr,
-            profiling ? &profile.kernel_ms : nullptr
-        )) {
-            return false;
-        }
-
-        // CPU 侧测量包含 Kernel 提交和同步等待
-        if (profiling) {
-            profile.render_cpu_ms =
-                (glfwGetTime() - render_cpu_start)
-                * 1000.0;
-        }
-
-        // ================= GPU -> CPU =================
-
-        const double download_start =
-            profiling ? glfwGetTime() : 0.0;
-
-        if (!cuda_framebuffer.download(
-                host_pixels,
-                error_message
-            )) {
-            return false;
-        }
-
-        if (profiling) {
-
-            // glfwGetTime 返回秒，乘以 1000 转换为毫秒
-            profile.download_ms =
-                (glfwGetTime() - download_start) * 1000.0;
-
-            // 当前 HDR 图像的数据量
-            profile.image_bytes =
-                host_pixels.size() * sizeof(float3);
-        }
-
-        // ================= CPU -> OpenGL =================
-        glActiveTexture(GL_TEXTURE0);
-        const double upload_start = profiling ? glfwGetTime() : 0.0;
-
-        if (!cuda_image.upload(
-                host_pixels.data(),
-                trace_camera.image_width,
-                trace_camera.image_height
-            )) {
-
-            error_message =
-                "Failed to upload CUDA HDR image.";
-
-            return false;
-        }
-
-        if (profiling) {
-            // 等待 OpenGL 完成已提交的工作
-            glFinish();
-            profile.upload_ms =
-                (glfwGetTime() - upload_start) * 1000.0;
-        }
-        else{
-            std::printf(
-                "CUDA rendered: %d x %d, %d spp, "
-                "depth %d, scale %.0f%%\n",
-    
-                trace_camera.image_width,
-                trace_camera.image_height,
-    
-                cuda_settings.spp,
-                cuda_settings.max_depth,
-    
-                resolution_scale * 100.0f
-            );
-        }
-
-        return true;
-    };
+    // 当前会话借用固定资产，场景、输出纹理和缓存随会话一起释放。
+    path_trace_session tracer(converted, source.materials, solid_objects, area_light);
+    const auto& cuda_image = tracer.image();
 
     // 测试完成或取消后恢复原始渲染状态
     auto restore_benchmark = [&]() {
@@ -769,7 +368,7 @@ int main() {
         );
 
         // 原来的测试图像已经不再适用
-        cuda_image_valid = false;
+        tracer.invalidate_image();
 
         profiling = false;
 
@@ -808,7 +407,7 @@ int main() {
         else {
             // 普通渲染或单次性能测试失败
             profiling = false;
-            cuda_image_valid = false;
+            tracer.invalidate_image();
 
             // 避免失败耗时影响后续帧率统计
             last_time = glfwGetTime();
@@ -1001,9 +600,6 @@ int main() {
                     cuda_settings.resolution_scale;
 
             if (settings_changed) {
-
-                // 路径追踪结果已经失效，需要重新渲染
-                cuda_image_valid = false;
 
                 std::printf(
                     "CUDA settings: %d spp, depth %d, scale %.0f%%\n",
@@ -1303,86 +899,13 @@ int main() {
                 break;
             }
         } else {
-            // 判断模型矩阵是否发生变化
-            const bool model_changed =
-                !cuda_scene_ready ||
-                std::memcmp(
-                    cached_model.m,
-                    model.m,
-                    sizeof(model.m)
-                ) != 0;
-
-            // 判断相机矩阵是否发生变化
-            const bool camera_changed =
-                std::memcmp(
-                    cached_view.m,
-                    view.m,
-                    sizeof(view.m)
-                ) != 0;
-
-            // 判断窗口尺寸是否发生变化
-            const bool resolution_changed =
-                cached_width != current_fb_width ||
-                cached_height != current_fb_height;
-
-            std::string cuda_error;
-
-            // ================= 更新 CUDA 场景 =================
-            if(model_changed){
-                // 旧场景和旧图像已经失效
-                cuda_scene_ready = false;
-                cuda_image_valid = false;
-
-                if(!rebuild_cuda_scene(model, cuda_error)){
-                    fallback_to_rasterization("scene rebuild",cuda_error);
-                    continue;
-                }
-
-                cached_model = model;
-                cuda_scene_ready = true;
-            }
-
-            // ================= 判断是否需要重新渲染 =================
-            // 手动单次测试，或者自动化连续测试
             profiling = benchmark.running() || frame.was_key_pressed(key_code::P);
-            if (profiling) {
-                // 清空上一次的性能数据
-                profile = {};
-
-                // 强制让旧图像缓存失效
-                cuda_image_valid = false;
-
-                // 等待之前的 OpenGL 绘制完成
-                // 避免上一帧的任务影响本次测量
-                glFinish();
-
-                // 开始测量端到端渲染耗时
-                profile_start_time = glfwGetTime();
-            }
-
-            const bool need_render =
-                !cuda_image_valid ||
-                camera_changed ||
-                resolution_changed;
-
-            if (need_render) {
-                cuda_image_valid = false;
-
-                if(!render_cuda_image(
-                        current_fb_width,
-                        current_fb_height,
-                        cuda_error
-                )){
-                    fallback_to_rasterization("rendering",cuda_error);
-                    continue;
-                }
-
-                // 只有渲染成功后才更新缓存状态
-                cached_view = view;
-                cached_width = current_fb_width;
-                cached_height = current_fb_height;
-
-                cuda_image_valid = true;
+            const trace_request request{cam.position(), cam.target(), fov_degrees,
+                                        current_fb_width, current_fb_height, cuda_settings};
+            std::string cuda_error;
+            if (!tracer.update(model, request, profiling ? &profile : nullptr, cuda_error)) {
+                fallback_to_rasterization("rendering", cuda_error);
+                continue;
             }
         }
 
@@ -1400,7 +923,7 @@ int main() {
         if (use_cuda && profiling) {
             // 从开始渲染到窗口交换缓冲区返回
             profile.total_ms =
-                (glfwGetTime() - profile_start_time) * 1000.0;
+                (glfwGetTime() - tracer.profile_start()) * 1000.0;
 
             // ================= 自动 Benchmark 统计 =================
             if (benchmark.running()) {
