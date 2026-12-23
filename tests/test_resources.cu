@@ -1,6 +1,7 @@
 #include "../src/gpu/cuda/device_framebuffer.cuh"
 #include "../src/gpu/cuda/device_scene.cuh"
-#include "../src/loading/obj_material_loader.cuh"
+#include "../src/loading/material_converter.cuh"
+#include "../src/loading/texture_loader.cuh"
 #include <cstdio>
 #include <limits>
 #include <type_traits>
@@ -86,21 +87,23 @@ int main() {
     CHECK(moved.upload(rgba, 1, 1, error) && moved.view().width == 1);
     std::puts("[PASS] texture replacement, move and failed reload");
 
-    std::vector<tinyobj::material_t> source(1);
-    source[0].diffuse_texname = name;
+    std::vector<obj_material> source(1);
+    auto image = std::make_shared<image_data>();
+    CHECK(load_rgba_image(dir + name, *image, error));
+    source[0].base_image = image;
     obj_material_texture_set textures(1);
-    CHECK(load_obj_material_textures(source, dir, textures, error));
+    CHECK(upload_obj_material_textures(source, textures, error));
     old = textures.base_color[0].view();
-    source[0].roughness_texname = missing;
-    CHECK(!load_obj_material_textures(source, dir, textures, error));
+    source[0].roughness_image = std::make_shared<image_data>(); // 模拟不完整的 CPU 贴图
+    CHECK(!upload_obj_material_textures(source, textures, error));
     CHECK(textures.base_color[0].view().pixels == old.pixels);
     unsigned char sample[4]{};
     CHECK(cudaMemcpy(sample, old.pixels, 4, cudaMemcpyDeviceToHost) == cudaSuccess);
-    source[0].roughness_texname = name;
-    CHECK(load_obj_material_textures(source, dir, textures, error));
+    source[0].roughness_image = image;
+    CHECK(upload_obj_material_textures(source, textures, error));
     CHECK(textures.roughness[0].view().pixels);
-    source[0].roughness_texname.clear();
-    CHECK(load_obj_material_textures(source, dir, textures, error));
+    source[0].roughness_image.reset();
+    CHECK(upload_obj_material_textures(source, textures, error));
     CHECK(!textures.roughness[0].view().pixels);
     textures.release();
     textures.release();

@@ -21,12 +21,10 @@
 #include "../../src/gpu/cuda/cuda_timer.cuh"
 
 // OBJ 模型加载
-#include "../../src/loading/obj_mesh_loader.cuh"
+#include "../../src/loading/mesh_converter.cuh"
 
-// 图片解码与 GPU 纹理加载
-#include "../../src/loading/texture_loader.cuh"
 
-#include "../../src/loading/obj_material_loader.cuh"
+#include "../../src/loading/material_converter.cuh"
 #include "../../src/scene/scene_builder.cuh"
 #include "../../src/gpu/cuda/device_scene.cuh"
 #include "../../src/gpu/cuda/device_framebuffer.cuh"
@@ -117,7 +115,8 @@ static bool load_gl_obj(
         obj_path,
         source,
         warning,
-        error
+        error,
+        mtl_mapping::legacy_ns_reflection
     );
 
     if (!warning.empty()) {
@@ -139,9 +138,7 @@ static bool load_gl_obj(
     // 复用原有的模型朝向调整、缩放、居中及法线处理
     if (!convert_obj_mesh(
             source,
-            target_height,
-            floor_height,
-            yaw_degrees,
+            obj_transform{-90.0f, yaw_degrees, target_height, floor_height},
             converted,
             error
         )) {
@@ -180,38 +177,12 @@ enum class gl_texture_type {
     METALLIC      // 金属度，线性标量
 };
 
-// 加载图片，并创建 OpenGL 2D 纹理
-static GLuint load_gl_texture(const char* path,gl_texture_type type) {
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-
-    // stb_image 默认从图片顶部开始读取
-    // 将图片垂直翻转，使其与当前 OBJ UV 约定对应
-    stbi_set_flip_vertically_on_load(1);
-
-    // 强制解码为 RGBA 四通道
-    unsigned char* pixels = stbi_load(
-        path,
-        &width,
-        &height,
-        &channels,
-        4
-    );
-
-    // 恢复默认设置，避免影响后续图片加载
-    stbi_set_flip_vertically_on_load(0);
-
-    if (pixels == nullptr) {
-        std::fprintf(
-            stderr,
-            "Texture load failed: %s\n",
-            stbi_failure_reason()
-        );
-
-        return 0;
-    }
-
+// 使用与 CUDA 相同的顶行优先像素。只在着色器中翻转 V，避免修改全局解码状态。
+static GLuint upload_gl_texture(const image_data& image, gl_texture_type type) {
+    if (!image.valid()) return 0;
+    const int width = image.width;
+    const int height = image.height;
+    const auto* pixels = image.pixels.data();
     GLuint texture = 0;
 
     // 创建纹理对象
@@ -269,15 +240,10 @@ static GLuint load_gl_texture(const char* path,gl_texture_type type) {
 
     glBindTexture(GL_TEXTURE_2D, 0);
 
-    // OpenGL 已经复制了像素数据，释放 CPU 图片内存
-    stbi_image_free(pixels);
-
-    std::printf(
-        "OpenGL Texture loaded: %d x %d\n",
-        width,
-        height
-    );
-
+    if (glGetError() != GL_NO_ERROR) {
+        glDeleteTextures(1, &texture);
+        return 0;
+    }
     return texture;
 }
 
@@ -420,8 +386,8 @@ int main() {
     // 金属度
     uniform sampler2D u_metallic_texture;
 
-    // 是否使用 PBR 材质贴图
-    uniform bool u_use_textures;
+    // 三个位分别表示颜色、粗糙度和金属度贴图存在。
+    uniform int u_texture_mask;
 
     // 无贴图物体使用的线性基础颜色
     uniform vec3 u_base_color;
@@ -634,29 +600,14 @@ int main() {
 
     void main() {
         // ================= 获取材质属性 =================
-        vec3 base_color;
-        float roughness;
-        float metallic;
-
-        if (u_use_textures) {
-
-            // 从 PBR 贴图中获取材质属性
-            base_color =
-                texture(u_base_color_texture, v_uv).rgb;
-
-            roughness =
-                texture(u_roughness_texture, v_uv).r;
-
-            metallic =
-                texture(u_metallic_texture, v_uv).r;
-        }
-        else {
-
-            // 使用 CPU 上传的固定材质参数
-            base_color = u_base_color;
-            roughness = u_roughness;
-            metallic = u_metallic;
-        }
+        // 每个通道独立回退，允许同一模型混用纯色和部分贴图材质。
+        vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
+        vec3 base_color = (u_texture_mask & 1) != 0
+            ? texture(u_base_color_texture, uv).rgb : u_base_color;
+        float roughness = (u_texture_mask & 2) != 0
+            ? texture(u_roughness_texture, uv).r : u_roughness;
+        float metallic = (u_texture_mask & 4) != 0
+            ? texture(u_metallic_texture, uv).r : u_metallic;
 
         // ================= 材质调试视图 =================
 
@@ -887,10 +838,10 @@ int main() {
     const GLint model_location = glGetUniformLocation(shader_program, "u_model");
 
     // ================= 材质参数位置 =================
-    const GLint use_textures_location =
+    const GLint texture_mask_location =
         glGetUniformLocation(
             shader_program,
-            "u_use_textures"
+            "u_texture_mask"
         );
 
     const GLint base_color_location =
@@ -933,18 +884,6 @@ int main() {
     const std::string obj_path =
         model_directory + "big_nailong.obj";
 
-    // 基础颜色贴图
-    const std::string base_color_path =
-        model_directory + "texture_pbr_v130.png";
-
-    // 粗糙度贴图
-    const std::string roughness_path =
-        model_directory + "texture_pbr_v130_roughness.png";
-
-    // 金属度贴图
-    const std::string metallic_path =
-        model_directory + "texture_pbr_v130_metallic.png";
-
     // ================= 加载模型数据 =================
 
     std::vector<gl_vertex> vertices;
@@ -973,39 +912,45 @@ int main() {
     }
 
     // ================= 加载 PBR 材质纹理 =================
-    // 纹理数组下标同时对应后续使用的纹理单元编号
-    const GLuint textures[3] = {
-        // 纹理单元 0：基础颜色
-        load_gl_texture(
-            base_color_path.c_str(),
-            gl_texture_type::BASE_COLOR
-        ),
-
-        // 纹理单元 1：粗糙度
-        load_gl_texture(
-            roughness_path.c_str(),
-            gl_texture_type::ROUGHNESS
-        ),
-
-        // 纹理单元 2：金属度
-        load_gl_texture(
-            metallic_path.c_str(),
-            gl_texture_type::METALLIC
-        )
+    // 每个 MTL 材质占三个槽位，最后一组留给没有 usemtl 的面。
+    const obj_material fallback;
+    std::vector<GLuint> textures((source.materials.size() + 1) * 3, 0);
+    auto release_textures = [&]() {
+        glDeleteTextures(static_cast<GLsizei>(textures.size()), textures.data());
     };
-
-    // 检查三张纹理是否全部加载成功
-    if (textures[0] == 0 ||
-        textures[1] == 0 ||
-        textures[2] == 0) {
-
-        glDeleteTextures(3, textures);
+    bool uploaded = true;
+    for (size_t i = 0; i < source.materials.size() && uploaded; ++i) {
+        const auto& mat = source.materials[i];
+        auto upload = [&](int slot, const auto& image, gl_texture_type type) {
+            if (!image) return true;
+            auto& id = textures[3 * i + slot];
+            id = upload_gl_texture(*image, type);
+            return id != 0;
+        };
+        uploaded = upload(0, mat.base_image, gl_texture_type::BASE_COLOR) &&
+                   upload(1, mat.roughness_image, gl_texture_type::ROUGHNESS) &&
+                   upload(2, mat.metallic_image, gl_texture_type::METALLIC);
+    }
+    if (!uploaded) {
+        std::fprintf(stderr, "Failed to upload OBJ textures.\n");
+        release_textures();
         glDeleteProgram(shader_program);
 
         glfwDestroyWindow(window);
         glfwTerminate();
 
         return 1;
+    }
+
+    // 只合并连续且材质相同的三角形，保持 CUDA 和 OpenGL 的面顺序一致。
+    struct material_range { size_t first, count, slot; };
+    std::vector<material_range> ranges;
+    for (size_t face = 0; face < converted.triangle_material_ids.size(); ++face) {
+        const int id = converted.triangle_material_ids[face];
+        const auto slot = id >= 0 && static_cast<size_t>(id) < source.materials.size()
+            ? static_cast<size_t>(id) : source.materials.size();
+        if (ranges.empty() || ranges.back().slot != slot) ranges.push_back({3 * face, 0, slot});
+        ranges.back().count += 3;
     }
 
     // 创建后处理着色器程序
@@ -1016,7 +961,7 @@ int main() {
         );
 
     if (post_program == 0) {
-        glDeleteTextures(3, textures);
+        release_textures();
         glDeleteProgram(shader_program);
 
         glfwDestroyWindow(window);
@@ -1257,7 +1202,7 @@ int main() {
 
         // 当前物体使用固定材质参数
         glUniform1i(
-            use_textures_location,
+            texture_mask_location,
             GL_FALSE
         );
 
@@ -1329,9 +1274,8 @@ int main() {
         // 贴图只需要加载一次
         if (cuda_materials.empty()) {
 
-            if (!load_obj_material_textures(
+            if (!upload_obj_material_textures(
                     source.materials,
-                    model_directory,
                     cuda_textures,
                     error_message
                 )) {
@@ -2283,30 +2227,26 @@ int main() {
             &projection.m[0][0]
         );
 
-        // ================= 绑定 PBR 材质纹理 =================
-        // 纹理单元 0：基础颜色
+        // 逐段绑定该材质拥有的贴图，并为缺失通道提供相同的 CPU 标量。
+        for (const auto& range : ranges) {
+            const auto& mat = range.slot < source.materials.size()
+                ? source.materials[range.slot] : fallback;
+            int mask = 0;
+            for (int unit = 0; unit < 3; ++unit) {
+                const auto texture = textures[range.slot * 3 + unit];
+                glActiveTexture(GL_TEXTURE0 + unit);
+                glBindTexture(GL_TEXTURE_2D, texture);
+                if (texture) mask |= 1 << unit;
+            }
+            glUniform1i(texture_mask_location, mask);
+            glUniform3fv(base_color_location, 1, mat.base_color.data());
+            glUniform1f(roughness_location, mat.roughness);
+            glUniform1f(metallic_location, mat.metallic);
+            nailong.draw_range(range.first, range.count);
+            scene_triangle_count += range.count / 3;
+            ++draw_call_count;
+        }
         glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, textures[0]);
-
-        // 纹理单元 1：粗糙度
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, textures[1]);
-
-        // 纹理单元 2：金属度
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, textures[2]);
-
-        // 恢复默认激活的纹理单元
-        glActiveTexture(GL_TEXTURE0);
-
-        // ================= 绘制奶龙 =================
-        // 奶龙使用三张 PBR 材质贴图
-        glUniform1i(
-            use_textures_location,
-            GL_TRUE
-        );
-
-        draw_scene_mesh(nailong);
 
         // 根据共享场景参数绘制地面和球体
         for (const solid_object& object : solid_objects) {
@@ -2686,7 +2626,7 @@ int main() {
 
 }
     // 释放材质纹理
-    glDeleteTextures(3, textures);
+    release_textures();
 
     // 释放两套着色器程序
     glDeleteProgram(post_program);

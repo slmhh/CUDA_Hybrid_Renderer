@@ -19,10 +19,10 @@
 #include "../../src/gpu/cuda/device_scene.cuh"
 #include "../../src/gpu/cuda/device_framebuffer.cuh"
 #include "../../src/geometry/hittable_list.cuh"
-#include "../../src/loading/obj_mesh_loader.cuh"
+#include "../../src/loading/mesh_converter.cuh"
 
 #include "../../src/loading/texture_loader.cuh"
-#include "../../src/loading/obj_material_loader.cuh"
+#include "../../src/loading/material_converter.cuh"
 
 #include <chrono>
 #include <cstdio>
@@ -231,7 +231,7 @@ static bool add_nailong_mesh_to_scene(
     const mesh& scene_mesh,
     size_t imported_triangle_count,
     const std::vector<int>& imported_material_ids,
-    const std::vector<tinyobj::material_t>& obj_materials,
+    const std::vector<obj_material>& obj_materials,
     const obj_material_texture_set& mtl_textures,
     const gpu_texture_image& ground_texture,
     scene_builder& scene,
@@ -306,7 +306,7 @@ static bool add_nailong_mesh_to_scene(
 
 static bool build_nailong_scene(
     obj_mesh_data& converted_obj,
-    const std::vector<tinyobj::material_t>& obj_materials,
+    const std::vector<obj_material>& obj_materials,
     const obj_material_texture_set& mtl_textures,
     const gpu_texture_image& ground_texture,
     const sphere_light& area_light,
@@ -773,7 +773,8 @@ int main() {
         obj_path,
         imported_obj,
         obj_warning,
-        obj_error
+        obj_error,
+        mtl_mapping::legacy_ns_reflection
     );
 
     if (!obj_warning.empty()) {
@@ -815,9 +816,8 @@ int main() {
 
     if (!convert_obj_mesh(
             imported_obj,
-            nailong_scene_config::model_height,
-            nailong_scene_config::ground_y,
-            nailong_scene_config::model_yaw_degrees,
+            obj_transform{-90.0f, nailong_scene_config::model_yaw_degrees,
+                          nailong_scene_config::model_height, nailong_scene_config::ground_y},
             converted_obj,
             conversion_error
         )) {
@@ -828,12 +828,11 @@ int main() {
 
     obj_material_texture_set mtl_textures(obj_materials.size());
 
-    // 将一张 MTL 贴图解码为 RGBA 并上传；纹理资源对象负责保存指针和尺寸。
+    // 只上传已解码的 MTL 贴图，纹理所有者须覆盖场景的使用期。
     std::string texture_load_error;
 
-    if (!load_obj_material_textures(
+    if (!upload_obj_material_textures(
             obj_materials,
-            obj_directory,
             mtl_textures,
             texture_load_error
         )) {

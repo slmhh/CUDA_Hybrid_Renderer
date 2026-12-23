@@ -104,13 +104,19 @@ class gl_mesh{
             return static_cast<size_t>(index_count_);
         }
 
-        void draw() const{
+        void draw() const {
+            draw_range(0, index_count());
+        }
+
+        // first 和 count 按索引计数
+        void draw_range(size_t first, size_t count) const {
+            if (first > index_count() || count > index_count() - first) return;
             glBindVertexArray(vao_);
             glDrawElements(
                 GL_TRIANGLES,
-                index_count_,
+                static_cast<GLsizei>(count),
                 GL_UNSIGNED_INT,
-                nullptr
+                reinterpret_cast<const void*>(first * sizeof(unsigned int))
             );
             glBindVertexArray(0);
         }
