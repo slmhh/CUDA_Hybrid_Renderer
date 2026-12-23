@@ -3,7 +3,9 @@
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
-#include "../../src/rendering/rasterizer/gl_shader.hpp"
+#include "../../src/platform/gl_window.hpp"
+#include "../../src/rendering/rasterizer/gl_program.hpp"
+#include "../../src/rendering/rasterizer/gl_vertex_array.hpp"
 #include "../../src/rendering/rasterizer/gl_post_process.hpp"
 #include "../../src/rendering/rasterizer/gl_image_texture.hpp"
 
@@ -411,51 +413,16 @@ static bool show_cuda_image(
         "Unexpected float3 layout."
     );
 
-    // 初始化 GLFW
-    if (!glfwInit()) {
-        std::fprintf(stderr, "Failed to initialize GLFW.\n");
-        return false;
-    }
-
-    // 请求 OpenGL 3.3 Core 上下文
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(
-        GLFW_OPENGL_PROFILE,
-        GLFW_OPENGL_CORE_PROFILE
-    );
-
-    // 创建预览窗口
-    GLFWwindow* window = glfwCreateWindow(
-        1280,
-        720,
-        "CUDA Path Tracing Preview",
-        nullptr,
-        nullptr
-    );
-
-    if (window == nullptr) {
-        glfwTerminate();
-        return false;
-    }
-
-    glfwMakeContextCurrent(window);
-
-    // 初始化已有的输入系统
+    // input 必须比回调存活更久。先声明窗口，再声明 GL 资源，使窗口最后释放。
     input app_input;
-    app_input.attach(window);
-
-    // 初始化 GLEW
-    glewExperimental = GL_TRUE;
-
-    if (glewInit() != GLEW_OK) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
+    gl_window context;
+    std::string window_error;
+    if (!context.open(1280, 720, "CUDA Path Tracing Preview", window_error)) {
+        std::fprintf(stderr, "%s\n", window_error.c_str());
         return false;
     }
-
-    // 清理 GLEW 初始化后可能遗留的 OpenGL 错误
-    while (glGetError() != GL_NO_ERROR) {}
+    GLFWwindow* window = context.get();
+    app_input.attach(window);
 
     // 开启垂直同步
     glfwSwapInterval(1);
@@ -467,18 +434,12 @@ static bool show_cuda_image(
     // 由后处理 Shader 手动执行 sRGB 编码
     glDisable(GL_FRAMEBUFFER_SRGB);
 
-        // 创建通用 HDR 后处理程序
-    const GLuint post_program =
-        create_shader_program(
-            post_vertex_shader_source,
-            post_fragment_shader_source
-        );
-
-    if (post_program == 0) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
+    // 创建通用 HDR 后处理程序
+    gl_program post_program_owner;
+    if (!post_program_owner.build(post_vertex_shader_source, post_fragment_shader_source)) {
         return false;
     }
+    const GLuint post_program = post_program_owner.id();
 
     glUseProgram(post_program);
 
@@ -546,12 +507,8 @@ static bool show_cuda_image(
         }
 
         // 创建全屏三角形所需的空 VAO
-        GLuint fullscreen_vao = 0;
-
-        glGenVertexArrays(
-            1,
-            &fullscreen_vao
-        );
+        gl_vertex_array fullscreen_vao;
+        if (!fullscreen_vao.id()) return false;
 
         // 默认曝光和 Tone Mapping 参数
         float exposure_ev = 0.0f;
@@ -698,7 +655,7 @@ static bool show_cuda_image(
             cuda_texture.bind(0);
 
             // 绘制全屏三角形
-            glBindVertexArray(fullscreen_vao);
+            glBindVertexArray(fullscreen_vao.id());
 
             glDrawArrays(
                 GL_TRIANGLES,
@@ -712,22 +669,8 @@ static bool show_cuda_image(
             glfwSwapBuffers(window);
         }
 
-        // 释放全屏三角形 VAO
-        glDeleteVertexArrays(
-            1,
-            &fullscreen_vao
-        );
-
-    } // cuda_texture 在这里自动释放
-
-    // 删除后处理 Shader Program
-    glDeleteProgram(post_program);
-
-    // 销毁窗口与 OpenGL 上下文
-    glfwDestroyWindow(window);
-
-    glfwTerminate();
-
+    } // 先释放全屏 VAO 和 HDR 纹理
+    glUseProgram(0);
     return success;
 }
 

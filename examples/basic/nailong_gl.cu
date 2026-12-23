@@ -10,10 +10,13 @@
 
 // OpenGL Mesh
 #include "../../src/rendering/rasterizer/gl_mesh.hpp"
+#include "../../src/rendering/rasterizer/gl_texture_2d.hpp"
 #include "../../src/rendering/rasterizer/gl_hdr_framebuffer.hpp"
 #include "../../src/rendering/rasterizer/gl_primitives.hpp"
 #include "../../src/rendering/rasterizer/gl_image_texture.hpp"
-#include "../../src/rendering/rasterizer/gl_shader.hpp"
+#include "../../src/platform/gl_window.hpp"
+#include "../../src/rendering/rasterizer/gl_program.hpp"
+#include "../../src/rendering/rasterizer/gl_vertex_array.hpp"
 #include "../../src/rendering/rasterizer/gl_post_process.hpp"
 
 // CUDA 基础工具
@@ -170,146 +173,23 @@ static bool load_gl_obj(
     return true;
 }
 
-// OpenGL 纹理的用途
-enum class gl_texture_type {
-    BASE_COLOR,   // 基础颜色，需要 sRGB 解码
-    ROUGHNESS,    // 粗糙度，线性标量
-    METALLIC      // 金属度，线性标量
-};
-
-// 使用与 CUDA 相同的顶行优先像素。只在着色器中翻转 V，避免修改全局解码状态。
-static GLuint upload_gl_texture(const image_data& image, gl_texture_type type) {
-    if (!image.valid()) return 0;
-    const int width = image.width;
-    const int height = image.height;
-    const auto* pixels = image.pixels.data();
-    GLuint texture = 0;
-
-    // 创建纹理对象
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-
-    // 根据纹理用途决定 GPU 内部存储格式
-    const GLint internal_format =
-        type == gl_texture_type::BASE_COLOR
-            ? GL_SRGB8_ALPHA8
-            : GL_R8;
-
-    // 上传图片数据
-    glTexImage2D(
-        GL_TEXTURE_2D,
-        0,
-        internal_format,
-        width,
-        height,
-        0,
-        GL_RGBA,
-        GL_UNSIGNED_BYTE,
-        pixels
-    );
-
-    // 自动生成多级渐远纹理
-    glGenerateMipmap(GL_TEXTURE_2D);
-
-    // 纹理缩小时使用三线性过滤
-    glTexParameteri(
-        GL_TEXTURE_2D,
-        GL_TEXTURE_MIN_FILTER,
-        GL_LINEAR_MIPMAP_LINEAR
-    );
-
-    // 纹理放大时使用双线性过滤
-    glTexParameteri(
-        GL_TEXTURE_2D,
-        GL_TEXTURE_MAG_FILTER,
-        GL_LINEAR
-    );
-
-    // 限制纹理边界采样
-    glTexParameteri(
-        GL_TEXTURE_2D,
-        GL_TEXTURE_WRAP_S,
-        GL_CLAMP_TO_EDGE
-    );
-
-    glTexParameteri(
-        GL_TEXTURE_2D,
-        GL_TEXTURE_WRAP_T,
-        GL_CLAMP_TO_EDGE
-    );
-
-    glBindTexture(GL_TEXTURE_2D, 0);
-
-    if (glGetError() != GL_NO_ERROR) {
-        glDeleteTextures(1, &texture);
-        return 0;
-    }
-    return texture;
-}
-
-static void on_framebuffer_resize(
-    GLFWwindow*,
-    int width,
-    int height
-) {
-    glViewport(0, 0, width, height);
-}
-
 int main() {
-    if (!glfwInit()) {
-        std::fprintf(stderr, "Failed to initialize GLFW.\n");
-        return 1;
-    }
-
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-
-    GLFWwindow* window = glfwCreateWindow(
-        1280,
-        720,
-        "CUDA Hybrid Renderer",
-        nullptr,
-        nullptr
-    );
-
-    if (window == nullptr) {
-        std::fprintf(stderr, "Failed to create GLFW window.\n");
-        glfwTerminate();
-        return 1;
-    }
-
-    glfwMakeContextCurrent(window);
-
+    // input 必须比回调存活更久。先声明窗口，再声明 GL 资源，使窗口最后释放。
     input app_input;
-    app_input.attach(window);
-
-    glewExperimental = GL_TRUE;
-    const GLenum glew_status = glewInit();
-
-    if (glew_status != GLEW_OK) {
-        std::fprintf(
-            stderr,
-            "Failed to initialize GLEW: %s\n",
-            glewGetErrorString(glew_status)
-        );
-        glfwDestroyWindow(window);
-        glfwTerminate();
+    gl_window context;
+    std::string window_error;
+    if (!context.open(1280, 720, "CUDA Hybrid Renderer", window_error)) {
+        std::fprintf(stderr, "%s\n", window_error.c_str());
         return 1;
     }
+    GLFWwindow* window = context.get();
+    app_input.attach(window);
 
     // 默认启用垂直同步
     bool vsync_enabled = true;
 
     glfwSwapInterval(vsync_enabled ? 1 : 0);
-    glfwSetFramebufferSizeCallback(window, on_framebuffer_resize);
 
-    int framebuffer_width = 0;
-    int framebuffer_height = 0;
-    glfwGetFramebufferSize(window, &framebuffer_width, &framebuffer_height);
-    glViewport(0, 0, framebuffer_width, framebuffer_height);
-
-    // 为后续 3D 几何和遮挡关系启用深度测试。
     glEnable(GL_DEPTH_TEST);
 
     // 开启面剔除
@@ -692,17 +572,11 @@ int main() {
 
 
     // 创建场景 PBR 光照程序
-    const GLuint shader_program =
-        create_shader_program(
-            vertex_shader_source,
-            fragment_shader_source
-        );
-
-    if (shader_program == 0) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
+    gl_program shader_program_owner;
+    if (!shader_program_owner.build(vertex_shader_source, fragment_shader_source)) {
         return 1;
     }
+    const GLuint shader_program = shader_program_owner.id();
 
     // ================= 设置纹理采样器 =================
     glUseProgram(shader_program);
@@ -870,9 +744,6 @@ int main() {
 
     if (view_location < 0 || projection_location < 0 || model_location < 0) {
         std::fprintf(stderr, "Failed to find matrix uniforms.\n");
-        glDeleteProgram(shader_program);
-        glfwDestroyWindow(window);
-        glfwTerminate();
         return 1;
     }
 
@@ -905,27 +776,19 @@ int main() {
         source,
         converted
     )) {
-        glDeleteProgram(shader_program);
-        glfwDestroyWindow(window);
-        glfwTerminate();
         return 1;
     }
 
     // ================= 加载 PBR 材质纹理 =================
     // 每个 MTL 材质占三个槽位，最后一组留给没有 usemtl 的面。
     const obj_material fallback;
-    std::vector<GLuint> textures((source.materials.size() + 1) * 3, 0);
-    auto release_textures = [&]() {
-        glDeleteTextures(static_cast<GLsizei>(textures.size()), textures.data());
-    };
+    std::vector<gl_texture_2d> textures((source.materials.size() + 1) * 3);
     bool uploaded = true;
     for (size_t i = 0; i < source.materials.size() && uploaded; ++i) {
         const auto& mat = source.materials[i];
         auto upload = [&](int slot, const auto& image, gl_texture_type type) {
             if (!image) return true;
-            auto& id = textures[3 * i + slot];
-            id = upload_gl_texture(*image, type);
-            return id != 0;
+            return textures[3 * i + slot].upload(*image, type);
         };
         uploaded = upload(0, mat.base_image, gl_texture_type::BASE_COLOR) &&
                    upload(1, mat.roughness_image, gl_texture_type::ROUGHNESS) &&
@@ -933,12 +796,6 @@ int main() {
     }
     if (!uploaded) {
         std::fprintf(stderr, "Failed to upload OBJ textures.\n");
-        release_textures();
-        glDeleteProgram(shader_program);
-
-        glfwDestroyWindow(window);
-        glfwTerminate();
-
         return 1;
     }
 
@@ -954,21 +811,11 @@ int main() {
     }
 
     // 创建后处理着色器程序
-    const GLuint post_program =
-        create_shader_program(
-            post_vertex_shader_source,
-            post_fragment_shader_source
-        );
-
-    if (post_program == 0) {
-        release_textures();
-        glDeleteProgram(shader_program);
-
-        glfwDestroyWindow(window);
-        glfwTerminate();
-
+    gl_program post_program_owner;
+    if (!post_program_owner.build(post_vertex_shader_source, post_fragment_shader_source)) {
         return 1;
     }
+    const GLuint post_program = post_program_owner.id();
 
     // 激活后处理程序
     glUseProgram(post_program);
@@ -1011,8 +858,6 @@ int main() {
         );
 
     int exit_code = 0;
-    // 限制 OpenGL Mesh 的生命周期
-{
     // HDR 离屏渲染目标
     gl_hdr_framebuffer hdr_buffer;
 
@@ -1091,8 +936,8 @@ int main() {
 
     // 全屏三角形需要一个有效的 VAO
     // 顶点位置由 gl_VertexID 生成，无需 VBO
-    GLuint fullscreen_vao = 0;
-    glGenVertexArrays(1, &fullscreen_vao);
+    gl_vertex_array fullscreen_vao;
+    if (!fullscreen_vao.id()) return 1;
 
     // 初始曝光补偿为 0 档，亮度倍率为 1
     float exposure_ev = 0.0f;
@@ -2233,7 +2078,7 @@ int main() {
                 ? source.materials[range.slot] : fallback;
             int mask = 0;
             for (int unit = 0; unit < 3; ++unit) {
-                const auto texture = textures[range.slot * 3 + unit];
+                const auto texture = textures[range.slot * 3 + unit].id();
                 glActiveTexture(GL_TEXTURE0 + unit);
                 glBindTexture(GL_TEXTURE_2D, texture);
                 if (texture) mask |= 1 << unit;
@@ -2417,7 +2262,7 @@ int main() {
         );
 
         // 绘制全屏三角形
-        glBindVertexArray(fullscreen_vao);
+        glBindVertexArray(fullscreen_vao.id());
 
         glDrawArrays(
             GL_TRIANGLES,
@@ -2621,19 +2466,6 @@ int main() {
             glfwSetWindowTitle(window, title);
         }
     }
-    // 主循环结束，释放全屏三角形的 VAO
-    glDeleteVertexArrays(1, &fullscreen_vao);
-
-}
-    // 释放材质纹理
-    release_textures();
-
-    // 释放两套着色器程序
-    glDeleteProgram(post_program);
-    glDeleteProgram(shader_program);
-
-    glfwDestroyWindow(window);
-    glfwTerminate();
-
+    glUseProgram(0);
     return exit_code;
 }
