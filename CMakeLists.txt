@@ -74,8 +74,16 @@ if(BUILD_TESTING)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
     # 按测试目的分组，文件扩展名决定使用 C++ 还是 CUDA 编译器。
-    set(unit_sources test_math.cpp test_app_state.cpp test_path_trace_cache.cpp
-                     test_material.cu test_aabb.cu test_bvh.cu test_path_lighting.cu)
+    set(unit_sources
+        test_math.cpp
+        test_app_state.cpp
+        test_path_trace_cache.cpp
+        test_scene_objects.cpp
+        test_material.cu
+        test_aabb.cu
+        test_bvh.cu
+        test_path_lighting.cu
+    )
     set(integration_sources test_window.cpp test_scene.cu test_loader.cu
                             test_resources.cu test_integrator.cu test_odr.cu)
     set(test_targets)
