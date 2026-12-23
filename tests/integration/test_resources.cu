@@ -1,7 +1,7 @@
-#include "../src/gpu/cuda/device_framebuffer.cuh"
-#include "../src/gpu/cuda/device_scene.cuh"
-#include "../src/loading/material_converter.cuh"
-#include "../src/loading/texture_loader.cuh"
+#include "../../src/gpu/cuda/device_framebuffer.cuh"
+#include "../../src/gpu/cuda/device_scene.cuh"
+#include "../../src/loading/material_converter.cuh"
+#include "../../src/loading/texture_loader.cuh"
 #include <cstdio>
 #include <limits>
 #include <type_traits>

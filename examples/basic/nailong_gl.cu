@@ -18,6 +18,7 @@
 #include "../../src/profiling/profile_report.hpp"
 
 #include <cstdio>
+#include <fstream>
 #include <algorithm>
 #include <vector>
 #include <string>
@@ -209,12 +210,18 @@ static bool load_gl_obj(
     return true;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    const bool benchmark = argc == 2 && std::string(argv[1]) == "--benchmark";
+    const bool smoke = argc == 2 && std::string(argv[1]) == "--smoke";
+    if (argc != 1 && !benchmark && !smoke) {
+        std::fprintf(stderr, "Usage: %s [--benchmark|--smoke]\n", argv[0]);
+        return 2;
+    }
     // input 必须比回调存活更久。先声明窗口，再声明 GL 资源，使窗口最后释放
     input app_input;
     gl_window context;
     std::string window_error;
-    if (!context.open(1280, 720, "CUDA Hybrid Renderer", window_error)) {
+    if (!context.open(1280, 720, "CUDA Hybrid Renderer", window_error, !smoke && !benchmark)) {
         std::fprintf(stderr, "%s\n", window_error.c_str());
         return 1;
     }
@@ -256,6 +263,14 @@ int main() {
     );
 
     app_state state(initial_camera);
+    // 自动测量与交互按 B 共用状态机。隐藏窗口仍需可用的 GL 上下文。
+    std::ofstream samples;
+    if (benchmark) {
+        state.mode = render_mode::path_tracing;
+        samples.open("results/cuda_samples.csv");
+        if (!samples) return 1;
+        samples << "width,height,spp,depth,kernel_ms,glfw_ms,steady_ms,d2h_ms,upload_ms,total_ms\n";
+    }
     glfwSwapInterval(state.vsync_enabled ? 1 : 0);
 
     // 两个渲染后端共享垂直视场角
@@ -374,10 +389,12 @@ int main() {
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
-        const input_frame frame = app_input.consume_frame();
+        input_frame frame = app_input.consume_frame();
+        if (benchmark && !state.benchmarking()) frame.keys_pressed[to_index(key_code::B)] = true;
         int width = 0, height = 0, window_height = 0;
         glfwGetFramebufferSize(window, &width, &height);
         glfwGetWindowSize(window, nullptr, &window_height);
+        if ((benchmark || smoke) && (width <= 0 || height <= 0)) return 1;
         const double now = glfwGetTime();
         const float dt = static_cast<float>(std::min(now - last_time, 0.1));
         last_time = now;
@@ -390,6 +407,7 @@ int main() {
             break;
         }
         if (action == frame_action::cancelled) {
+            if (benchmark) return 1;
             resume_display();
             continue;
         }
@@ -431,6 +449,7 @@ int main() {
             auto* timing = action == frame_action::profile ? &profile : nullptr;
             if (!tracer.update(model, request, timing, error)) {
                 std::fprintf(stderr, "CUDA rendering failed: %s\n", error.c_str());
+                if (benchmark || smoke) return 1;
                 state.cuda_failed();
                 resume_display();
                 glfwSetWindowTitle(window, state.mode_name());
@@ -442,14 +461,32 @@ int main() {
         post.draw(texture, {0, 0, width, height},
                   {state.exposure_ev, state.tone_mapping_enabled, use_cuda, use_cuda ? 0 : state.debug_mode});
         ++draw_stats.draw_calls;
+        if ((benchmark || smoke) && glGetError() != GL_NO_ERROR) return 1;
         glfwSwapBuffers(window);
+        if (smoke) {
+            if (use_cuda) return 0;
+            state.mode = render_mode::path_tracing;
+            continue;
+        }
 
         // 端到端时间包含缓冲交换，只有自动测试才累积样本。
         if (action == frame_action::profile) {
             profile.total_ms = (glfwGetTime() - tracer.profile_start()) * 1000.0;
             if (state.benchmarking()) {
-                if (state.submit_sample(profile, cuda_image.width(), cuda_image.height()))
+                // 交换缓冲并结束计时后记录原始样本，包含各组预热帧。
+                if (benchmark) {
+                    samples << cuda_image.width() << ',' << cuda_image.height() << ','
+                            << state.cuda_settings.spp << ',' << state.cuda_settings.max_depth << ','
+                            << profile.kernel_ms << ',' << profile.render_cpu_ms << ',' << profile.steady_ms
+                            << ',' << profile.download_ms << ',' << profile.upload_ms << ',' << profile.total_ms << '\n';
+                }
+                if (state.submit_sample(profile, cuda_image.width(), cuda_image.height())) {
+                    if (benchmark) {
+                        samples.close();
+                        return samples ? 0 : 1;
+                    }
                     resume_display();
+                }
                 continue;
             }
             print_profile(profile, state.cuda_settings, cuda_image.width(), cuda_image.height(),
@@ -458,5 +495,5 @@ int main() {
         if (stats.update(glfwGetTime()))
             update_title(window, state, stats, draw_stats, cuda_image, width, height);
     }
-    return exit_code;
+    return (benchmark || smoke) ? 1 : exit_code;
 }

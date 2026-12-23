@@ -1,6 +1,6 @@
-#include "../src/acceleration/bvh_traversal.cuh"
+#include "../../src/acceleration/bvh_traversal.cuh"
 #include <vector>
-#include "../src/gpu/cuda/device_scene.cuh"
+#include "../../src/gpu/cuda/device_scene.cuh"
 
 #include <cuda_runtime.h>
 #include <cmath>

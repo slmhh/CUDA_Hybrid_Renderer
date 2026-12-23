@@ -1,5 +1,5 @@
-#include "../src/gpu/cuda/device_scene.cuh"
-#include "../src/gpu/cuda/device_framebuffer.cuh"
+#include "../../src/gpu/cuda/device_scene.cuh"
+#include "../../src/gpu/cuda/device_framebuffer.cuh"
 #include <cstdio>
 #include <string>
 #include <vector>

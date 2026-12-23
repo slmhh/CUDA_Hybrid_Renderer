@@ -1,6 +1,6 @@
-#include "../src/rendering/path_tracer/renderer.cuh"
-#include "../src/loading/mesh_converter.cuh"
-#include "../src/loading/material_converter.cuh"
+#include "../../src/rendering/path_tracer/renderer.cuh"
+#include "../../src/loading/mesh_converter.cuh"
+#include "../../src/loading/material_converter.cuh"
 #include <cstdio>
 
 // 两个编译单元必须引用同一个 C++17 inline 静态对象。

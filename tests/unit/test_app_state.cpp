@@ -1,4 +1,4 @@
-#include "../src/core/app_state.hpp"
+#include "../../src/core/app_state.hpp"
 #include <cstdio>
 
 #define CHECK(expr) do { if (!(expr)) { \

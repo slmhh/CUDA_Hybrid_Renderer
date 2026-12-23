@@ -6,6 +6,7 @@
 #include "../../scene/trace_scene.cuh"
 #include <algorithm>
 #include <cstdio>
+#include <chrono>
 
 // 实时预览的 CUDA 调度器，场景和显示纹理的生命周期与缓存一致
 class path_trace_session {
@@ -85,6 +86,8 @@ private:
         cam.max_depth = settings.max_depth;
         cam.initialize();
 
+        using clock = std::chrono::steady_clock;
+        const auto start = profile ? clock::now() : clock::time_point{};
         const double call_start = profile ? glfwGetTime() : 0.0;
         if(!render_path_trace(cam,scene_.view(),scene_.light(),2026ULL,frame_,error,
                                profile ? &timer_ : nullptr,
@@ -93,6 +96,7 @@ private:
         }
         if(profile){
             profile->render_cpu_ms = (glfwGetTime() - call_start) * 1000.0;
+            profile->steady_ms = std::chrono::duration<double, std::milli>(clock::now() - start).count();
         }
         if(!presenter_.upload(frame_,error,profile)){
             return false;

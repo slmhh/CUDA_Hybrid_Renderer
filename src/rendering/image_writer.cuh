@@ -16,11 +16,14 @@ inline int linear_to_ppm_channel(float linear_value){
     return static_cast<int>(255.99f * display_value);
 }
 
+// 各示例可显式选择通道编码，默认输入为线性 HDR，输出为 sRGB。
+using ppm_encoder = int (*)(float);
 inline bool write_ppm(
     const std::string& output_path,
     const std::vector<float3>& pixels,
     int width,
-    int height
+    int height,
+    ppm_encoder encode = linear_to_ppm_channel
 ){
     if(width <= 0 || height <= 0 || pixels.size() != static_cast<size_t>(width) * height){
         return false;
@@ -34,15 +37,15 @@ inline bool write_ppm(
     std::fprintf(image_file,"P3\n%d %d\n255\n",width,height);
 
     for(const float3& pixel: pixels){
-        const int red = linear_to_ppm_channel(pixel.x);
-        const int green = linear_to_ppm_channel(pixel.y);
-        const int blue = linear_to_ppm_channel(pixel.z);
-        
+        const int red = encode(pixel.x);
+        const int green = encode(pixel.y);
+        const int blue = encode(pixel.z);
+
         std::fprintf(image_file,"%d %d %d\n",red,green,blue);
     }
 
-    std::fclose(image_file);
-    return true;
+    const bool failed = std::ferror(image_file) != 0;
+    return std::fclose(image_file) == 0 && !failed;
 }
 
 

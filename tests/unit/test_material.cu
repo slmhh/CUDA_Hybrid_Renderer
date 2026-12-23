@@ -1,5 +1,5 @@
-#include "../src/materials/surface.cuh"
-#include "../src/materials/pbr_sampling.cuh"
+#include "../../src/materials/surface.cuh"
+#include "../../src/materials/pbr_sampling.cuh"
 #include <cmath>
 #include <cstdio>
 

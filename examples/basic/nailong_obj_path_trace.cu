@@ -582,7 +582,12 @@ static bool show_cuda_image(
 
 #endif
 
-int main() {
+int main(int argc, char** argv) {
+    const bool smoke = argc == 2 && std::string(argv[1]) == "--smoke";
+    if (argc != 1 && !smoke) {
+        std::fprintf(stderr, "Usage: %s [--smoke]\n", argv[0]);
+        return 2;
+    }
     const auto start_time = std::chrono::steady_clock::now();
     // 场景只借用该贴图，所有者必须活到最后一次渲染结束。
     device_texture ground_owner;
@@ -736,6 +741,11 @@ int main() {
     // 提高分辨率和每像素随机采样数，降低轮廓边缘的锯齿与采样噪声。
     camera cam;
     configure_nailong_camera(cam);
+    if (smoke) {
+        cam.image_width = 640;
+        cam.samples_per_pixel = 32;
+        cam.initialize();
+    }
 
     const int width = cam.image_width;
     const int height = cam.image_height;
@@ -785,7 +795,7 @@ int main() {
         return 1;
     }
 
-    const std::string output_path = nailong_scene_config::output_image_path;
+    const std::string output_path = smoke ? "./results/smoke_nailong.ppm" : nailong_scene_config::output_image_path;
     // 检查 CUDA 路径追踪输出的 HDR 数据
     print_hdr_stats(host_output);
 

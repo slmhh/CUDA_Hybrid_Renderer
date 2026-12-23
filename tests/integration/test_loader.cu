@@ -1,5 +1,5 @@
-#include "../src/loading/mesh_converter.cuh"
-#include "../src/loading/material_converter.cuh"
+#include "../../src/loading/mesh_converter.cuh"
+#include "../../src/loading/material_converter.cuh"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

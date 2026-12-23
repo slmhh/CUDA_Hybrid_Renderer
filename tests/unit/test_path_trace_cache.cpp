@@ -1,4 +1,4 @@
-#include "../src/rendering/path_tracer/path_trace_cache.hpp"
+#include "../../src/rendering/path_tracer/path_trace_cache.hpp"
 #include <cstdio>
 
 int main() {

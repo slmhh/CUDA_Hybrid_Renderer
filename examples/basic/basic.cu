@@ -1,13 +1,15 @@
 #include "../../src/geometry/ray.cuh"
-#include<cstdio>
+#include "../../src/gpu/cuda/device_framebuffer.cuh"
+#include "../../src/rendering/image_writer.cuh"
 
 __device__ bool hit_sphere(const vec3& center,float radius,const ray& r){
-    vec3 oc = r.direction - center;
+    // 球心到射线起点的偏移。只接受射线前方的交点。
+    vec3 oc = r.origin - center;
     float a = dot(r.direction,r.direction);
     float b = 2.0f * dot(oc,r.direction);
     float c = dot(oc,oc) - radius * radius;
     float disc = b * b - 4.0f * a * c;
-    return disc > 0.0f;
+    return a > 0 && disc >= 0 && (-b + sqrtf(disc)) > 0;
 }
 
 __global__ void render(float3* out,int W,int H){
@@ -38,42 +40,25 @@ int main(){
     int height = 256;
     int width = 256;
 
-    size_t bytes = height * width * sizeof(float3);
-
-    float3* d_out;
-    cudaMalloc(&d_out,bytes);
+    device_framebuffer frame;
+    std::string error;
+    if(!frame.resize(width, height, error)){
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
 
     // 启动算子计算每个像素的光线
     const int threadPerBlock = 16;
     dim3 block(threadPerBlock,threadPerBlock);
     dim3 grid((width + threadPerBlock - 1) / threadPerBlock,
                (height + threadPerBlock - 1) / threadPerBlock);
-    render<<<grid,block>>>(d_out,width,height);
-    cudaDeviceSynchronize();
-
-    // 将device的计算结果搬运到host
-    float3* h_out = new float3[width * height];
-    cudaMemcpy(h_out,d_out,bytes,cudaMemcpyDeviceToHost);
-
-    // 输出ppm图像
-    FILE* file = fopen("./main.ppm","w");
-    fprintf(file,"P3\n%d %d\n255\n",width,height);
-    for(int y = 0;y < height;y++){
-        printf("Scanlines remaining: %d\n",height - y);
-        for(int x = 0;x < width;x++){
-            float3 c = h_out[y * width + x];
-
-            int r = int(255.99 * c.x);
-            int g = int(255.99 * c.y);
-            int b = int(255.99 * c.z);
-            fprintf(file,"%d %d %d\n",r,g,b);
-        }
+    render<<<grid,block>>>(frame.data(), width, height);
+    const auto status = cudaGetLastError();
+    std::vector<float3> pixels;
+    if(status != cudaSuccess || !frame.download(pixels, error)){
+        std::fprintf(stderr, "%s\n", status == cudaSuccess ? error.c_str() : cudaGetErrorString(status));
+        return 1;
     }
-    fclose(file);
-
-    // 释放资源
-    cudaFree(d_out);
-    delete[] h_out;
-    printf("\rDone\n");
+    if (!write_ppm("results/main.ppm", pixels, width, height)) return 1;
     return 0;
 }

@@ -1,6 +1,6 @@
-#include "../src/rendering/path_tracer/renderer.cuh"
-#include "../src/gpu/cuda/device_scene.cuh"
-#include "../src/scene/scene_builder.cuh"
+#include "../../src/rendering/path_tracer/renderer.cuh"
+#include "../../src/gpu/cuda/device_scene.cuh"
+#include "../../src/scene/scene_builder.cuh"
 #include <cmath>
 #include <cstdio>
 #include <string>

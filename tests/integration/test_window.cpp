@@ -1,10 +1,10 @@
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
-#include "../src/platform/gl_window.hpp"
-#include "../src/rendering/rasterizer/gl_program.hpp"
-#include "../src/rendering/rasterizer/gl_vertex_array.hpp"
-#include "../src/rendering/rasterizer/gl_texture_2d.hpp"
-#include "../src/rendering/display/post_process_pass.hpp"
+#include "../../src/platform/gl_window.hpp"
+#include "../../src/rendering/rasterizer/gl_program.hpp"
+#include "../../src/rendering/rasterizer/gl_vertex_array.hpp"
+#include "../../src/rendering/rasterizer/gl_texture_2d.hpp"
+#include "../../src/rendering/display/post_process_pass.hpp"
 #include <cstdio>
 #include <type_traits>
 #include <utility>

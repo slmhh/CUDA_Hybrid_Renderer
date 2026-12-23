@@ -4,6 +4,8 @@
 #include "../../src/core/math3d.hpp"
 #include "../../src/core/orbit_camera.hpp"
 #include "../../src/rendering/rasterizer/gl_mesh.hpp"
+#include "../../src/platform/gl_window.hpp"
+#include "../../src/rendering/rasterizer/gl_program.hpp"
 #include <iterator>
 #include <cstdio>
 #include <algorithm>
@@ -14,72 +16,25 @@ static void on_framebuffer_resize(
     GLFWwindow*,
     int width,
     int height
-) {
+){
     glViewport(0, 0, width, height);
 }
 
-static GLuint compile_shader(GLenum type, const char* source) {
-    const GLuint shader = glCreateShader(type);
-    glShaderSource(shader, 1, &source, nullptr);
-    glCompileShader(shader);
-
-    GLint success = GL_FALSE;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
-
-    if (success == GL_FALSE) {
-        char log[512] = {};
-        glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Shader compilation failed:\n%s\n", log);
-        glDeleteShader(shader);
-        return 0;
+int main(int argc, char** argv){
+    const bool smoke = argc == 2 && std::string(argv[1]) == "--smoke";
+    if(argc != 1 && !smoke){
+        std::fprintf(stderr, "Usage: %s [--smoke]\n", argv[0]);
+        return 2;
     }
-
-    return shader;
-}
-
-int main() {
-    if (!glfwInit()) {
-        std::fprintf(stderr, "Failed to initialize GLFW.\n");
-        return 1;
-    }
-
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-
-    GLFWwindow* window = glfwCreateWindow(
-        1280,
-        720,
-        "CUDA Hybrid Renderer",
-        nullptr,
-        nullptr
-    );
-
-    if (window == nullptr) {
-        std::fprintf(stderr, "Failed to create GLFW window.\n");
-        glfwTerminate();
-        return 1;
-    }
-
-    glfwMakeContextCurrent(window);
-
     input app_input;
-    app_input.attach(window);
-
-    glewExperimental = GL_TRUE;
-    const GLenum glew_status = glewInit();
-
-    if (glew_status != GLEW_OK) {
-        std::fprintf(
-            stderr,
-            "Failed to initialize GLEW: %s\n",
-            glewGetErrorString(glew_status)
-        );
-        glfwDestroyWindow(window);
-        glfwTerminate();
+    gl_window context;
+    std::string error;
+    if(!context.open(1280, 720, "Checkerboard", error, !smoke)){
+        std::fprintf(stderr, "%s\n", error.c_str());
         return 1;
     }
-
+    GLFWwindow* window = context.get();
+    app_input.attach(window);
     glfwSwapInterval(1);
     glfwSetFramebufferSizeCallback(window, on_framebuffer_resize);
 
@@ -114,7 +69,7 @@ int main() {
 
     out vec2 v_uv;
 
-    void main() {
+    void main(){
         // 局部坐标 -> 世界坐标
         vec4 world_position =
             u_model * vec4(in_position, 1.0);
@@ -139,46 +94,16 @@ int main() {
 
     uniform sampler2D u_texture;
 
-    void main() {
+    void main(){
         out_color = texture(u_texture, v_uv);
     }
     )";
 
-    const GLuint vertex_shader =
-        compile_shader(GL_VERTEX_SHADER, vertex_shader_source);
-    const GLuint fragment_shader =
-        compile_shader(GL_FRAGMENT_SHADER, fragment_shader_source);
-
-    if (vertex_shader == 0 || fragment_shader == 0) {
-        glfwDestroyWindow(window);
-        glfwTerminate();
+    gl_program program;
+    if(!program.build(vertex_shader_source, fragment_shader_source)){
         return 1;
     }
-
-    const GLuint shader_program = glCreateProgram();
-    glAttachShader(shader_program, vertex_shader);
-    glAttachShader(shader_program, fragment_shader);
-    glLinkProgram(shader_program);
-
-    GLint link_success = GL_FALSE;
-    glGetProgramiv(shader_program, GL_LINK_STATUS, &link_success);
-
-    if (link_success == GL_FALSE) {
-        char log[512] = {};
-        glGetProgramInfoLog(shader_program, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Shader linking failed:\n%s\n", log);
-
-        glDeleteProgram(shader_program);
-        glDeleteShader(vertex_shader);
-        glDeleteShader(fragment_shader);
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return 1;
-    }
-
-    // 链接完成后，程序对象已经包含着色器代码，可以删除独立的着色器对象。
-    glDeleteShader(vertex_shader);
-    glDeleteShader(fragment_shader);
+    const GLuint shader_program = program.id();
 
     // 棋盘格纹理绑定到纹理单元 0，片段着色器中的 u_texture 从该单元采样。
     // glUniform1i 作用于当前 program，所以先调用 glUseProgram。
@@ -206,11 +131,8 @@ int main() {
     const GLint projection_location =
         glGetUniformLocation(shader_program, "u_projection");
 
-    if (view_location < 0 || projection_location < 0 || model_location < 0) {
+    if(view_location < 0 || projection_location < 0 || model_location < 0){
         std::fprintf(stderr, "Failed to find matrix uniforms.\n");
-        glDeleteProgram(shader_program);
-        glfwDestroyWindow(window);
-        glfwTerminate();
         return 1;
     }
 
@@ -297,42 +219,43 @@ int main() {
 
         // ================= 正面 +Z =================
         // 位置 xyz              // UV
-        -1.0f, -1.0f,  1.0f,     0.0f, 0.0f, // 0
-        1.0f, -1.0f,  1.0f,     1.0f, 0.0f, // 1
-        1.0f,  1.0f,  1.0f,     1.0f, 1.0f, // 2
-        -1.0f,  1.0f,  1.0f,     0.0f, 1.0f, // 3
+        {-1.0f, -1.0f,  1.0f,     0.0f, 0.0f}, // 0
+        {1.0f, -1.0f,  1.0f,     1.0f, 0.0f}, // 1
+        {1.0f,  1.0f,  1.0f,     1.0f, 1.0f}, // 2
+        {-1.0f,  1.0f,  1.0f,     0.0f, 1.0f}, // 3
 
         // ================= 背面 -Z =================
-        1.0f, -1.0f, -1.0f,     0.0f, 0.0f, // 4
-        -1.0f, -1.0f, -1.0f,     1.0f, 0.0f, // 5
-        -1.0f,  1.0f, -1.0f,     1.0f, 1.0f, // 6
-        1.0f,  1.0f, -1.0f,     0.0f, 1.0f, // 7
+        {1.0f, -1.0f, -1.0f,     0.0f, 0.0f}, // 4
+        {-1.0f, -1.0f, -1.0f,     1.0f, 0.0f}, // 5
+        {-1.0f,  1.0f, -1.0f,     1.0f, 1.0f}, // 6
+        {1.0f,  1.0f, -1.0f,     0.0f, 1.0f}, // 7
 
         // ================= 左面 -X =================
-        -1.0f, -1.0f, -1.0f,     0.0f, 0.0f, // 8
-        -1.0f, -1.0f,  1.0f,     1.0f, 0.0f, // 9
-        -1.0f,  1.0f,  1.0f,     1.0f, 1.0f, // 10
-        -1.0f,  1.0f, -1.0f,     0.0f, 1.0f, // 11
+        {-1.0f, -1.0f, -1.0f,     0.0f, 0.0f}, // 8
+        {-1.0f, -1.0f,  1.0f,     1.0f, 0.0f}, // 9
+        {-1.0f,  1.0f,  1.0f,     1.0f, 1.0f}, // 10
+        {-1.0f,  1.0f, -1.0f,     0.0f, 1.0f}, // 11
 
         // ================= 右面 +X =================
-        1.0f, -1.0f,  1.0f,     0.0f, 0.0f, // 12
-        1.0f, -1.0f, -1.0f,     1.0f, 0.0f, // 13
-        1.0f,  1.0f, -1.0f,     1.0f, 1.0f, // 14
-        1.0f,  1.0f,  1.0f,     0.0f, 1.0f, // 15
+        {1.0f, -1.0f,  1.0f,     0.0f, 0.0f}, // 12
+        {1.0f, -1.0f, -1.0f,     1.0f, 0.0f}, // 13
+        {1.0f,  1.0f, -1.0f,     1.0f, 1.0f}, // 14
+        {1.0f,  1.0f,  1.0f,     0.0f, 1.0f}, // 15
 
         // ================= 顶面 +Y =================
-        -1.0f,  1.0f,  1.0f,     0.0f, 0.0f, // 16
-        1.0f,  1.0f,  1.0f,     1.0f, 0.0f, // 17
-        1.0f,  1.0f, -1.0f,     1.0f, 1.0f, // 18
-        -1.0f,  1.0f, -1.0f,     0.0f, 1.0f, // 19
+        {-1.0f,  1.0f,  1.0f,     0.0f, 0.0f}, // 16
+        {1.0f,  1.0f,  1.0f,     1.0f, 0.0f}, // 17
+        {1.0f,  1.0f, -1.0f,     1.0f, 1.0f}, // 18
+        {-1.0f,  1.0f, -1.0f,     0.0f, 1.0f}, // 19
 
         // ================= 底面 -Y =================
-        -1.0f, -1.0f, -1.0f,     0.0f, 0.0f, // 20
-        1.0f, -1.0f, -1.0f,     1.0f, 0.0f, // 21
-        1.0f, -1.0f,  1.0f,     1.0f, 1.0f, // 22
-        -1.0f, -1.0f,  1.0f,     0.0f, 1.0f  // 23
+        {-1.0f, -1.0f, -1.0f,     0.0f, 0.0f}, // 20
+        {1.0f, -1.0f, -1.0f,     1.0f, 0.0f}, // 21
+        {1.0f, -1.0f,  1.0f,     1.0f, 1.0f}, // 22
+        {-1.0f, -1.0f,  1.0f,     0.0f, 1.0f}, // 23
     };
 
+    static_assert(std::size(vertices) == 24, "Each face needs four complete vertices");
     // 每个面由两个三角形组成
     const unsigned int indices[] = {
         0,  1,  2,    0,  2,  3, // 正面
@@ -389,7 +312,7 @@ int main() {
 
         last_time = current_time;
 
-        if (frame.is_key_down(key_code::ESCAPE)) {
+        if(frame.is_key_down(key_code::ESCAPE)){
             glfwSetWindowShouldClose(window, true);
         }
 
@@ -402,7 +325,7 @@ int main() {
         const float dy = static_cast<float>(frame.cursor_dy);
 
         // R 键恢复初始相机
-        if (frame.was_key_pressed(key_code::R)) {
+        if(frame.was_key_pressed(key_code::R)){
             cam = initial_camera;
 
             model_position = math3d::vec3(0.0f, 0.0f, 0.0f);
@@ -415,48 +338,48 @@ int main() {
             const float rotate_step = rotate_speed * delta_time;
 
             // A / D 控制模型沿世界 X 轴移动
-            if (frame.is_key_down(key_code::A)) {
+            if(frame.is_key_down(key_code::A)){
                 model_position.x -= move_step;
             }
 
-            if (frame.is_key_down(key_code::D)) {
+            if(frame.is_key_down(key_code::D)){
                 model_position.x += move_step;
             }
 
             // W / S 控制模型沿世界 Z 轴移动
-            if (frame.is_key_down(key_code::W)) {
+            if(frame.is_key_down(key_code::W)){
                 model_position.z -= move_step;
             }
 
-            if (frame.is_key_down(key_code::S)) {
+            if(frame.is_key_down(key_code::S)){
                 model_position.z += move_step;
             }
 
             // Q / E 控制模型绕 Y 轴旋转
-            if (frame.is_key_down(key_code::Q)) {
+            if(frame.is_key_down(key_code::Q)){
                 model_rotation_y += rotate_step;
             }
 
-            if (frame.is_key_down(key_code::E)) {
+            if(frame.is_key_down(key_code::E)){
                 model_rotation_y -= rotate_step;
             }
 
             // 左键拖动：旋转相机
-            if (frame.is_mouse_down(mouse_button::LEFT)
-                && !frame.was_mouse_pressed(mouse_button::LEFT)) {
+            if(frame.is_mouse_down(mouse_button::LEFT)
+                && !frame.was_mouse_pressed(mouse_button::LEFT)){
 
                 cam.rotate(dx, dy);
             }
 
             // 右键拖动：平移相机
-            else if (frame.is_mouse_down(mouse_button::RIGHT)
-                    && !frame.was_mouse_pressed(mouse_button::RIGHT)) {
+            else if(frame.is_mouse_down(mouse_button::RIGHT)
+                    && !frame.was_mouse_pressed(mouse_button::RIGHT)){
 
                 cam.pan(dx, dy, fov_y, window_height);
             }
 
             // 滚轮：推拉相机
-            if (frame.scroll_dy != 0.0) {
+            if(frame.scroll_dy != 0.0){
                 cam.dolly(static_cast<float>(frame.scroll_dy));
             }
         }
@@ -539,15 +462,13 @@ int main() {
 
         cube.draw();
         glfwSwapBuffers(window);
+        if(smoke) break;
     }
 
 } // cube 在这里析构，自动释放 VAO、VBO、EBO
 
     glDeleteTextures(1, &texture);
-    glDeleteProgram(shader_program);
 
-    glfwDestroyWindow(window);
-    glfwTerminate();
 
-    return 0;
+    return glGetError() == GL_NO_ERROR ? 0 : 1;
 }

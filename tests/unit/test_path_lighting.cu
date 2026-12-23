@@ -1,7 +1,7 @@
-#include "../src/materials/scatter.cuh"
-#include "../src/rendering/path_tracer/integrator.cuh"
-#include "../src/gpu/cuda/device_scene.cuh"
-#include "../src/gpu/cuda/device_framebuffer.cuh"
+#include "../../src/materials/scatter.cuh"
+#include "../../src/rendering/path_tracer/integrator.cuh"
+#include "../../src/gpu/cuda/device_scene.cuh"
+#include "../../src/gpu/cuda/device_framebuffer.cuh"
 
 #include <cmath>
 #include <cstdio>

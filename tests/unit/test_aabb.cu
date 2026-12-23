@@ -1,4 +1,4 @@
-#include "../src/geometry/aabb.cuh"
+#include "../../src/geometry/aabb.cuh"
 
 #include <cstdio>
 
