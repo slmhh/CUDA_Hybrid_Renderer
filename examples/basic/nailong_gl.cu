@@ -14,7 +14,8 @@
 #include "../../src/rendering/display/post_process_pass.hpp"
 
 #include "../../src/loading/mesh_converter.cuh"
-#include "../../src/core/render_benchmark.hpp"
+#include "../../src/core/app_state.hpp"
+#include "../../src/profiling/profile_report.hpp"
 
 #include <cstdio>
 #include <algorithm>
@@ -22,10 +23,81 @@
 #include <string>
 #include <cmath>
 
-enum class render_mode {
-    rasterization,
-    path_tracing
-};
+// 窗口标题区分显示帧率和 CUDA 实际分辨率。
+static void update_title(GLFWwindow* window, const app_state& state, const frame_stats& stats,
+                         const raster_stats& draw_stats, const gl_image_texture& cuda_image,
+                         int current_fb_width, int current_fb_height) {
+    char title[512] = {};
+
+    // CUDA 模式显示路径追踪参数
+    if (state.use_cuda()) {
+
+        std::snprintf(
+            title,
+            sizeof(title),
+
+            "CUDA Hybrid Renderer | CUDA Path Tracing"
+            " | %dx%d"
+            " | %d SPP"
+            " | Depth %d"
+            " | Scale %.0f%%"
+            " | Display %.1f FPS"
+            " | EV %.1f"
+            " | TM %s",
+
+            // 实际 CUDA 输出分辨率
+            cuda_image.width(),
+            cuda_image.height(),
+
+            // 当前路径追踪参数
+            state.cuda_settings.spp,
+            state.cuda_settings.max_depth,
+
+            // 根据实际输出宽度计算缩放比例
+            100.0 * cuda_image.width() / current_fb_width,
+
+            stats.fps(),
+            state.exposure_ev,
+
+            state.tone_mapping_enabled ? "ON" : "OFF"
+        );
+    }
+    else {
+        std::snprintf(
+            title,
+            sizeof(title),
+
+            "CUDA Hybrid Renderer | %s | %dx%d"
+            " | Display %.1f FPS | %.2f ms"
+            " | %zu Tris | %u Draws"
+            " | EV %.1f | TM %s | VSync %s",
+
+            // 当前渲染后端和显示模式
+            state.debug_name(),
+
+            // 实际帧缓冲分辨率
+            current_fb_width,
+            current_fb_height,
+
+            // 平均 FPS 和帧耗时
+            stats.fps(),
+            stats.frame_time_ms(),
+
+            // 场景几何复杂度
+            draw_stats.triangles,
+            draw_stats.draw_calls,
+
+            // 后处理状态
+            state.exposure_ev,
+            state.tone_mapping_enabled ? "ON" : "OFF",
+
+            // 垂直同步设置
+            state.vsync_enabled ? "ON" : "OFF"
+        );
+    }
+    // 更新 GLFW 窗口标题
+    glfwSetWindowTitle(window, title);
+}
 
 // 将共享的 CPU 网格转换为光栅化顶点。
 static void convert_to_gl_mesh_data(
@@ -138,7 +210,7 @@ static bool load_gl_obj(
 }
 
 int main() {
-    // input 必须比回调存活更久。先声明窗口，再声明 GL 资源，使窗口最后释放。
+    // input 必须比回调存活更久。先声明窗口，再声明 GL 资源，使窗口最后释放
     input app_input;
     gl_window context;
     std::string window_error;
@@ -148,11 +220,6 @@ int main() {
     }
     GLFWwindow* window = context.get();
     app_input.attach(window);
-
-    // 默认启用垂直同步
-    bool vsync_enabled = true;
-
-    glfwSwapInterval(vsync_enabled ? 1 : 0);
 
     // ================= 光照参数 =================
 
@@ -188,8 +255,8 @@ int main() {
         math3d::vec3(0.0f, -0.25f, 0.0f)
     );
 
-    // 实际参与交互的相机
-    orbit_camera cam = initial_camera;
+    app_state state(initial_camera);
+    glfwSwapInterval(state.vsync_enabled ? 1 : 0);
 
     // 两个渲染后端共享垂直视场角
     constexpr float fov_degrees = 38.0f;
@@ -241,38 +308,12 @@ int main() {
     }
     int exit_code = 0;
 
-    // ================= 渲染模式 =================
-
-    // 默认使用 OpenGL 光栅化
-    render_mode mode = render_mode::rasterization;
-
     // CUDA 球形面光源
     const sphere_light area_light(
         point3(0.0f, 3.0f, 0.0f),
         0.6f,
         color(4.0f, 4.0f, 4.0f)
     );
-
-    // 当前路径追踪配置
-    path_trace_settings cuda_settings;
-
-    // 默认配置，用于恢复初始参数
-    const path_trace_settings default_cuda_settings{};
-
-    // 自动化性能测试管理器
-    render_benchmark benchmark;
-
-    // 保存本次性能测量结果
-    path_trace_profile profile{};
-
-    // 当前是否执行性能测量
-    bool profiling = false;
-
-    // 初始曝光补偿为 0 档，亮度倍率为 1
-    float exposure_ev = 0.0f;
-
-    // 默认开启 Reinhard 色调映射
-    bool tone_mapping_enabled = true;
 
     // OpenGL 和 CUDA 共用的场景物体参数
     const std::vector<solid_object> solid_objects = {
@@ -318,793 +359,104 @@ int main() {
         }
     };
 
-    // ================= 模型变换参数 =================
-    // 模型在世界空间中的位置
-    math3d::vec3 model_position(0.0f, 0.0f, 0.0f);
-
-    // 模型绕 Y 轴的旋转角度，单位为弧度
-    float model_rotation_y = 0.0f;
-
-    // 保持奶龙模型的原始长宽高比例
-    const math3d::vec3 initial_scale(1.0f, 1.0f, 1.0f);
-    math3d::vec3 model_scale = initial_scale;
-
-    // 每秒移动2个世界坐标单位
-    constexpr float move_speed = 2.0f;
-
-    // 每秒旋转90度
-    const float rotate_speed = math3d::radians(90.0f);
-
-    // 上一帧的时间，用于计算帧时间
-    double last_time = glfwGetTime();
-    // 实时 FPS 和平均帧耗时统计
-    frame_stats stats(last_time);
-    // 当前材质调试模式
-    int debug_mode = 0;
-
-    // 各模式对应的名称
-    const char* debug_mode_names[] = {
-        "Cook-Torrance GGX",
-        "Base Color",
-        "Roughness",
-        "Metallic"
-    };
-
-    // 当前会话借用固定资产，场景、输出纹理和缓存随会话一起释放。
     path_trace_session tracer(converted, source.materials, solid_objects, area_light);
     const auto& cuda_image = tracer.image();
+    double last_time = glfwGetTime();
+    frame_stats stats(last_time);
 
-    // 测试完成或取消后恢复原始渲染状态
-    auto restore_benchmark = [&]() {
-
-        // 恢复原始渲染配置
-        cuda_settings = benchmark.saved_settings();
-
-        // 恢复垂直同步
-        vsync_enabled = benchmark.saved_vsync();
-
-        glfwSwapInterval(
-            vsync_enabled ? 1 : 0
-        );
-
-        // 原来的测试图像已经不再适用
+    // 状态层恢复用户参数，窗口层同步实际交换间隔，丢弃测试帧和异常帧的计时。
+    auto resume_display = [&]() {
+        glfwSwapInterval(state.vsync_enabled ? 1 : 0);
         tracer.invalidate_image();
-
-        profiling = false;
-
-        // 重置测试状态
-        benchmark.reset();
-
-        // 避免测试耗时影响正常 FPS 统计
         last_time = glfwGetTime();
-
         stats.reset(last_time);
     };
 
-    // CUDA 场景构建或渲染失败时，恢复到可交互的 OpenGL 模式。
-    // stage 用于标识失败阶段，error_message 保存具体错误信息。
-    auto fallback_to_rasterization = [&](
-        const char* stage,
-        const std::string& error_message
-    ) {
-        // 输出失败原因，方便定位 CUDA 错误
-        std::fprintf(
-            stderr,
-            "CUDA %s failed: %s\n",
-            stage,
-            error_message.c_str()
-        );
-
-        // 自动测试期间发生错误，需要恢复原始渲染参数和 VSync
-        if (benchmark.running()) {
-            std::fprintf(
-                stderr,
-                "Benchmark aborted due to CUDA failure.\n"
-            );
-
-            restore_benchmark();
-        }
-        else {
-            // 普通渲染或单次性能测试失败
-            profiling = false;
-            tracer.invalidate_image();
-
-            // 避免失败耗时影响后续帧率统计
-            last_time = glfwGetTime();
-            stats.reset(last_time);
-        }
-
-        // 回退到 OpenGL 光栅化
-        mode = render_mode::rasterization;
-
-        // 立即更新窗口标题，避免仍然显示 CUDA 模式
-        glfwSetWindowTitle(
-            window,
-            "OpenGL Rasterization"
-        );
-    };
-
-    // ===================== 主循环 =========================
-    while(!glfwWindowShouldClose(window)){
+    while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
-        input_frame frame = app_input.consume_frame();
-        // ================= 自动化 Benchmark =================
-        if (frame.was_key_pressed(key_code::B)) {
-            // 测试期间再次按 B，取消测试
-            if (benchmark.running()) {
-                std::printf("Benchmark cancelled.\n");
-                restore_benchmark();
-                continue;
-            }
-
-            // 只允许在 CUDA 模式下开始测试
-            if (mode == render_mode::path_tracing) {
-                int width = 0;
-                int height = 0;
-
-                glfwGetFramebufferSize(
-                    window,
-                    &width,
-                    &height
-                );
-
-                if (width > 0 && height > 0) {
-                    // 保存原始配置并启动状态机
-                    benchmark.start(
-                        cuda_settings,
-                        vsync_enabled,
-                        width,
-                        height
-                    );
-
-                    // 性能测试期间关闭垂直同步
-                    vsync_enabled = false;
-
-                    glfwSwapInterval(0);
-                }
-            }
-            else {
-
-                std::printf(
-                    "Switch to CUDA mode before benchmarking.\n"
-                );
-            }
-        }
-
-        // 测试期间冻结场景和手动参数输入
-        if (benchmark.running()) {
-
-            // 保留 ESC 退出功能
-            if (frame.is_key_down(key_code::ESCAPE)) {
-
-                restore_benchmark();
-
-                glfwSetWindowShouldClose(window, true);
-
-                break;
-            }
-
-            // 清空本帧交互输入，防止相机和模型变化
-            frame = {};
-
-            // 应用当前测试配置
-            cuda_settings = benchmark.settings();
-        }
-
-        // ================= 渲染模式切换 =================
-
-        if (frame.was_key_pressed(key_code::M)) {
-
-            mode = (mode == render_mode::rasterization)
-                ? render_mode::path_tracing
-                : render_mode::rasterization;
-
-            // 切换渲染后端后重新统计帧率
-            stats.reset(glfwGetTime());
-
-            const char* mode_name =
-                mode == render_mode::rasterization
-                ? "OpenGL Rasterization"
-                : "CUDA Path Tracing";
-
-            std::printf("Render mode: %s\n", mode_name);
-
-            glfwSetWindowTitle(window, mode_name);
-        }
-
-        // 当前帧是否使用 CUDA
-        const bool use_cuda =
-            mode == render_mode::path_tracing;
-
-        // ================= CUDA 路径追踪参数控制 =================
-        if (use_cuda) {
-            // 保存修改前的参数，用于判断是否需要重新渲染
-            const path_trace_settings previous_settings =
-                cuda_settings;
-
-            // ================= SPP 控制 =================
-            // 1 键：采样数减半
-            if (frame.was_key_pressed(key_code::NUM_1)) {
-
-                cuda_settings.spp = std::max(
-                    1,
-                    cuda_settings.spp / 2
-                );
-            }
-
-            // 2 键：采样数翻倍
-            if (frame.was_key_pressed(key_code::NUM_2)) {
-
-                cuda_settings.spp = std::min(
-                    1024,
-                    cuda_settings.spp * 2
-                );
-            }
-
-            // ================= 路径深度控制 =================
-
-            // 3 键：减少一次路径迭代
-            if (frame.was_key_pressed(key_code::NUM_3)) {
-
-                cuda_settings.max_depth = std::max(
-                    1,
-                    cuda_settings.max_depth - 1
-                );
-            }
-
-            // 4 键：增加一次路径迭代
-            if (frame.was_key_pressed(key_code::NUM_4)) {
-
-                cuda_settings.max_depth = std::min(
-                    32,
-                    cuda_settings.max_depth + 1
-                );
-            }
-
-            // ================= 分辨率控制 =================
-
-            // 5 键：降低内部渲染分辨率
-            if (frame.was_key_pressed(key_code::NUM_5)) {
-
-                cuda_settings.resolution_scale = std::max(
-                    0.25f,
-                    cuda_settings.resolution_scale - 0.25f
-                );
-            }
-
-            // 6 键：提高内部渲染分辨率
-            if (frame.was_key_pressed(key_code::NUM_6)) {
-
-                cuda_settings.resolution_scale = std::min(
-                    1.0f,
-                    cuda_settings.resolution_scale + 0.25f
-                );
-            }
-
-            // ================= 恢复默认参数 =================
-
-            if (frame.was_key_pressed(key_code::NUM_0)) {
-
-                cuda_settings = default_cuda_settings;
-            }
-
-            // ================= 参数变化检测 =================
-
-            const bool settings_changed =
-                previous_settings.spp != cuda_settings.spp ||
-
-                previous_settings.max_depth !=
-                    cuda_settings.max_depth ||
-
-                previous_settings.resolution_scale !=
-                    cuda_settings.resolution_scale;
-
-            if (settings_changed) {
-
-                std::printf(
-                    "CUDA settings: %d spp, depth %d, scale %.0f%%\n",
-                    cuda_settings.spp,
-                    cuda_settings.max_depth,
-                    cuda_settings.resolution_scale * 100.0f
-                );
-            }
-        }
-
-        // 按下鼠标中键，循环切换材质调试视图
-        if (!use_cuda && frame.was_mouse_pressed(mouse_button::MIDDLE)) {
-            debug_mode = (debug_mode + 1) % 4;
-
-            std::printf(
-                "Debug mode: %s\n",
-                debug_mode_names[debug_mode]
-            );
-        }
-
-        // 获取当前时间，单位为秒
-        const double current_time = glfwGetTime();
-
-        // 计算上一帧到当前帧经过的时间
-        // 限制最大时间步长，避免窗口卡顿后物体突然跳动
-        const float delta_time = static_cast<float>(
-            std::min(current_time - last_time, 0.1)
-        );
-
-        last_time = current_time;
-
-        // V 键切换垂直同步
-        if (frame.was_key_pressed(key_code::V)) {
-
-            vsync_enabled = !vsync_enabled;
-
-            glfwSwapInterval(
-                vsync_enabled ? 1 : 0
-            );
-
-            // 切换同步模式后，重新开始帧率统计
-            stats.reset(glfwGetTime());
-
-            std::printf(
-                "VSync: %s\n",
-                vsync_enabled ? "ON" : "OFF"
-            );
-        }
-
-        // ================= HDR 曝光控制 =================
-
-        // 每秒调整 1.5 档曝光
-        constexpr float exposure_speed = 1.5f;
-
-        if (frame.is_key_down(key_code::UP)) {
-            exposure_ev += exposure_speed * delta_time;
-        }
-
-        if (frame.is_key_down(key_code::DOWN)) {
-            exposure_ev -= exposure_speed * delta_time;
-        }
-
-        // 限制曝光变化范围
-        exposure_ev = std::clamp(
-            exposure_ev,
-            -6.0f,
-            6.0f
-        );
-
-        // T 键切换 Tone Mapping
-        if (frame.was_key_pressed(key_code::T)) {
-            tone_mapping_enabled = !tone_mapping_enabled;
-
-            std::printf(
-                "Tone Mapping: %s, EV: %.2f\n",
-                tone_mapping_enabled ? "ON" : "OFF",
-                exposure_ev
-            );
-        }
-
-        if (frame.is_key_down(key_code::ESCAPE)) {
-            glfwSetWindowShouldClose(window, true);
-        }
-
-        // 获取窗口逻辑尺寸，和 GLFW 鼠标坐标使用相同单位
-        int window_height = 0;
+        const input_frame frame = app_input.consume_frame();
+        int width = 0, height = 0, window_height = 0;
+        glfwGetFramebufferSize(window, &width, &height);
         glfwGetWindowSize(window, nullptr, &window_height);
+        const double now = glfwGetTime();
+        const float dt = static_cast<float>(std::min(now - last_time, 0.1));
+        last_time = now;
 
-        // 获取本帧累计鼠标位移
-        const float dx = static_cast<float>(frame.cursor_dx);
-        const float dy = static_cast<float>(frame.cursor_dy);
-
-        // R 键恢复初始相机
-        if (frame.was_key_pressed(key_code::R)) {
-            cam = initial_camera;
-
-            // 恢复默认曝光参数
-            exposure_ev = 0.0f;
-            tone_mapping_enabled = true;
-
-            model_position = math3d::vec3(0.0f, 0.0f, 0.0f);
-            model_rotation_y = 0.0f;
-            model_scale = initial_scale;
+        const auto old_mode = state.mode;
+        const bool old_vsync = state.vsync_enabled;
+        const auto action = state.update(frame, dt, fov_y, window_height, width, height);
+        if (action == frame_action::quit) {
+            glfwSwapInterval(state.vsync_enabled ? 1 : 0);
+            break;
         }
-        else {
-            // 当前帧的移动距离和旋转角度
-            const float move_step = move_speed * delta_time;
-            const float rotate_step = rotate_speed * delta_time;
-
-            // A / D 控制模型沿世界 X 轴移动
-            if (frame.is_key_down(key_code::A)) {
-                model_position.x -= move_step;
-            }
-
-            if (frame.is_key_down(key_code::D)) {
-                model_position.x += move_step;
-            }
-
-            // W / S 控制模型沿世界 Z 轴移动
-            if (frame.is_key_down(key_code::W)) {
-                model_position.z -= move_step;
-            }
-
-            if (frame.is_key_down(key_code::S)) {
-                model_position.z += move_step;
-            }
-
-            // Q / E 控制模型绕 Y 轴旋转
-            if (frame.is_key_down(key_code::Q)) {
-                model_rotation_y += rotate_step;
-            }
-
-            if (frame.is_key_down(key_code::E)) {
-                model_rotation_y -= rotate_step;
-            }
-
-            // ================= 模型缩放 =================
-
-            // 每秒缩放一倍所对应的指数速度
-            constexpr float scale_speed = 1.0f;
-
-            // 缩放方向
-            float scale_direction = 0.0f;
-
-            // 左方向键缩小
-            if (frame.is_key_down(key_code::LEFT)) {
-                scale_direction -= 1.0f;
-            }
-
-            // 右方向键放大
-            if (frame.is_key_down(key_code::RIGHT)) {
-                scale_direction += 1.0f;
-            }
-
-            if (scale_direction != 0.0f) {
-
-                // 指数缩放，保持不同帧率下的缩放速度一致
-                const float factor = std::exp2(
-                    scale_direction * scale_speed * delta_time
-                );
-
-                // 限制模型缩放范围
-                const float new_scale = std::clamp(
-                    model_scale.x * factor,
-                    0.1f,
-                    5.0f
-                );
-
-                // 三个轴等比例缩放，避免模型变形
-                model_scale = math3d::vec3(
-                    new_scale,
-                    new_scale,
-                    new_scale
-                );
-            }
-
-            // 左键拖动：旋转相机
-            if (frame.is_mouse_down(mouse_button::LEFT)
-                && !frame.was_mouse_pressed(mouse_button::LEFT)) {
-
-                cam.rotate(dx, dy);
-            }
-
-            // 右键拖动：平移相机
-            else if (frame.is_mouse_down(mouse_button::RIGHT)
-                    && !frame.was_mouse_pressed(mouse_button::RIGHT)) {
-
-                cam.pan(dx, dy, fov_y, window_height);
-            }
-
-            // 滚轮：推拉相机
-            if (frame.scroll_dy != 0.0) {
-                cam.dolly(static_cast<float>(frame.scroll_dy));
-            }
-        }
-
-        int current_fb_width = 0;
-        int current_fb_height = 0;
-        glfwGetFramebufferSize(
-            window,
-            &current_fb_width,
-            &current_fb_height
-        );
-
-        // 测试过程中窗口尺寸变化会破坏实验条件
-        if (benchmark.running() &&
-            benchmark.window_changed(
-                current_fb_width,
-                current_fb_height
-            )) {
-
-            std::printf(
-                "Benchmark cancelled: window size changed.\n"
-            );
-
-            restore_benchmark();
-
+        if (action == frame_action::cancelled) {
+            resume_display();
             continue;
         }
-
-        // 最小化时暂停渲染和性能统计
-        if (current_fb_width <= 0 || current_fb_height <= 0) {
-
+        if (old_vsync != state.vsync_enabled) {
+            glfwSwapInterval(state.vsync_enabled ? 1 : 0);
+            stats.reset(now);
+        }
+        if (old_mode != state.mode) {
+            glfwSetWindowTitle(window, state.mode_name());
+            stats.reset(now);
+        }
+        if (width <= 0 || height <= 0) {
             glfwWaitEventsTimeout(0.1);
-
-            // 避免将最小化等待时间计入正常渲染帧率
             last_time = glfwGetTime();
             stats.reset(last_time);
-
             continue;
         }
 
-        // 根据帧缓冲区尺寸计算宽高比
-        const float aspect =
-            static_cast<float>(current_fb_width)
-            / static_cast<float>(current_fb_height);
-
-        // ================= 奶龙模型变换 =================
-
-        // 模型整体平移
-        const math3d::mat4 translation =
-            math3d::translate(model_position);
-
-        // 绕 Y 轴旋转
-        const math3d::mat4 rotation =
-            math3d::rotate_y(model_rotation_y);
-
-        // 等比例缩放
-        const math3d::mat4 scaling =
-            math3d::scale(model_scale);
-
-        // 将模型脚底移动到坐标原点
-        const math3d::mat4 to_origin =
-            math3d::translate(
-                math3d::vec3(0.0f, -ground_y, 0.0f)
-            );
-
-        // 将模型脚底恢复到原来的高度
-        const math3d::mat4 from_origin =
-            math3d::translate(
-                math3d::vec3(0.0f, ground_y, 0.0f)
-            );
-
-        // 围绕模型脚底进行旋转和缩放
-        const math3d::mat4 model =
-            translation
-            * from_origin
-            * rotation
-            * scaling
-            * to_origin;
-
-        // 每一帧根据最新相机状态生成视图矩阵
-        const math3d::mat4 view = cam.view_matrix();
-
-        // 生成透视投影矩阵
-        const math3d::mat4 projection = math3d::perspective(
-            fov_y,
-            aspect,
-            0.1f,
-            100.0f
-        );
-
-
-        // ==============================================
-        // Pass 1：场景渲染
-        // 将线性 PBR 光照结果写入 HDR 帧缓冲
-        // ==============================================
-
+        const bool use_cuda = state.use_cuda();
+        const auto model = state.model_matrix(ground_y);
+        const auto& cam = state.cam;
         raster_stats draw_stats{};
+        path_trace_profile profile{};
         if (!use_cuda) {
-            const raster_frame frame_data{current_fb_width, current_fb_height,
-                                          model, view, projection, cam.position(), debug_mode};
+            // 仅光栅化需要 View 和 Projection，路径追踪直接使用世界空间相机。
+            const float aspect = static_cast<float>(width) / height;
+            const auto projection = math3d::perspective(fov_y, aspect, 0.1f, 100.0f);
+            const raster_frame frame_data{width, height, model, cam.view_matrix(), projection,
+                                          cam.position(), state.debug_mode};
             if (!raster.draw(frame_data, solid_objects, draw_stats)) {
-                std::fprintf(stderr, "Raster render failed at %d x %d.\n",
-                             current_fb_width, current_fb_height);
+                std::fprintf(stderr, "Raster render failed at %d x %d.\n", width, height);
                 exit_code = 1;
                 break;
             }
         } else {
-            profiling = benchmark.running() || frame.was_key_pressed(key_code::P);
             const trace_request request{cam.position(), cam.target(), fov_degrees,
-                                        current_fb_width, current_fb_height, cuda_settings};
-            std::string cuda_error;
-            if (!tracer.update(model, request, profiling ? &profile : nullptr, cuda_error)) {
-                fallback_to_rasterization("rendering", cuda_error);
+                                        width, height, state.cuda_settings};
+            std::string error;
+            auto* timing = action == frame_action::profile ? &profile : nullptr;
+            if (!tracer.update(model, request, timing, error)) {
+                std::fprintf(stderr, "CUDA rendering failed: %s\n", error.c_str());
+                state.cuda_failed();
+                resume_display();
+                glfwSetWindowTitle(window, state.mode_name());
                 continue;
             }
         }
 
-        // ==============================================
-        // Pass 2：后处理
-        // HDR -> Exposure -> Tone Mapping -> sRGB
-        // ==============================================
-
-        const GLuint display_texture = use_cuda ? cuda_image.id() : raster.color_texture();
-        post.draw(display_texture, {0, 0, current_fb_width, current_fb_height},
-                  {exposure_ev, tone_mapping_enabled, use_cuda, use_cuda ? 0 : debug_mode});
+        const GLuint texture = use_cuda ? cuda_image.id() : raster.color_texture();
+        post.draw(texture, {0, 0, width, height},
+                  {state.exposure_ev, state.tone_mapping_enabled, use_cuda, use_cuda ? 0 : state.debug_mode});
         ++draw_stats.draw_calls;
         glfwSwapBuffers(window);
-        // ================= 输出性能测试报告 =================
-        if (use_cuda && profiling) {
-            // 从开始渲染到窗口交换缓冲区返回
-            profile.total_ms =
-                (glfwGetTime() - tracer.profile_start()) * 1000.0;
 
-            // ================= 自动 Benchmark 统计 =================
-            if (benchmark.running()) {
-                // 提交本次性能数据并推进状态机
-                benchmark.submit(
-                    profile,
-                    cuda_image.width(),
-                    cuda_image.height()
-                );
-
-                profiling = false;
-
-                // 所有测试配置完成
-                if (benchmark.finished()) {
-
-                    benchmark.print_report();
-
-                    restore_benchmark();
-                }
-
-                // 自动测试期间跳过原来的单次 P 键报告
+        // 端到端时间包含缓冲交换，只有自动测试才累积样本。
+        if (action == frame_action::profile) {
+            profile.total_ms = (glfwGetTime() - tracer.profile_start()) * 1000.0;
+            if (state.benchmarking()) {
+                if (state.submit_sample(profile, cuda_image.width(), cuda_image.height()))
+                    resume_display();
                 continue;
             }
-
-            // 单张图像大小，单位 MiB
-            const double image_mib =
-                static_cast<double>(profile.image_bytes)
-                / (1024.0 * 1024.0);
-
-            // D2H 有效带宽，单位 GB/s
-            const double download_bandwidth =
-                profile.download_ms > 0.0
-                ? profile.image_bytes /
-                    (profile.download_ms * 1.0e6)
-                : 0.0;
-
-            // OpenGL 上传有效带宽，单位 GB/s
-            const double upload_bandwidth =
-                profile.upload_ms > 0.0
-                ? profile.image_bytes /
-                    (profile.upload_ms * 1.0e6)
-                : 0.0;
-
-            // 单次完整更新耗时对应的理论更新率
-            const double update_rate =
-                profile.total_ms > 0.0
-                ? 1000.0 / profile.total_ms
-                : 0.0;
-
-            // 数据中转耗时占比
-            const double transfer_percentage =
-                profile.total_ms > 0.0
-                ? (profile.download_ms + profile.upload_ms)
-                    / profile.total_ms * 100.0
-                : 0.0;
-
-            std::printf(
-                "\n"
-                "========== CUDA Render Profile ==========\n"
-                "Resolution       : %d x %d\n"
-                "SPP              : %d\n"
-                "Max Depth        : %d\n"
-                "HDR Image Size   : %.2f MiB\n"
-                "-----------------------------------------\n"
-                "Kernel Time      : %.4f ms\n"
-                "Host Call Time   : %.4f ms\n"
-                "D2H Time         : %.4f ms\n"
-                "GL Upload Time   : %.4f ms\n"
-                "End-to-End Time  : %.4f ms\n"
-                "-----------------------------------------\n"
-                "D2H Bandwidth    : %.2f GB/s\n"
-                "Upload Bandwidth : %.2f GB/s\n"
-                "Transfer Ratio   : %.2f %%\n"
-                "Update Rate      : %.2f Hz\n"
-                "VSync            : %s\n"
-                "=========================================\n\n",
-
-                cuda_image.width(),
-                cuda_image.height(),
-
-                cuda_settings.spp,
-                cuda_settings.max_depth,
-
-                image_mib,
-
-                profile.kernel_ms,
-                profile.render_cpu_ms,
-                profile.download_ms,
-                profile.upload_ms,
-                profile.total_ms,
-
-                download_bandwidth,
-                upload_bandwidth,
-                transfer_percentage,
-                update_rate,
-
-                vsync_enabled ? "ON" : "OFF"
-            );
-
-            // 本次性能测试结束
-            profiling = false;
+            print_profile(profile, state.cuda_settings, cuda_image.width(), cuda_image.height(),
+                          state.vsync_enabled);
         }
-
-        // ================= 实时性能统计 =================
-
-        // 每完成一帧更新计数，每 0.5 秒刷新一次标题
-        if (stats.update(glfwGetTime())) {
-
-            char title[512] = {};
-
-            // CUDA 模式显示路径追踪参数
-            if (use_cuda) {
-
-                std::snprintf(
-                    title,
-                    sizeof(title),
-
-                    "CUDA Hybrid Renderer | CUDA Path Tracing"
-                    " | %dx%d"
-                    " | %d SPP"
-                    " | Depth %d"
-                    " | Scale %.0f%%"
-                    " | Display %.1f FPS"
-                    " | EV %.1f"
-                    " | TM %s",
-
-                    // 实际 CUDA 输出分辨率
-                    cuda_image.width(),
-                    cuda_image.height(),
-
-                    // 当前路径追踪参数
-                    cuda_settings.spp,
-                    cuda_settings.max_depth,
-
-                    // 根据实际输出宽度计算缩放比例
-                    100.0 * cuda_image.width() / current_fb_width,
-
-                    stats.fps(),
-                    exposure_ev,
-
-                    tone_mapping_enabled ? "ON" : "OFF"
-                );
-            }
-            else {
-                std::snprintf(
-                    title,
-                    sizeof(title),
-
-                    "CUDA Hybrid Renderer | %s | %dx%d"
-                    " | Display %.1f FPS | %.2f ms"
-                    " | %zu Tris | %u Draws"
-                    " | EV %.1f | TM %s | VSync %s",
-
-                    // 当前渲染后端和显示模式
-                    use_cuda
-                        ? "CUDA Path Tracing"
-                        : debug_mode_names[debug_mode],
-
-                    // 实际帧缓冲分辨率
-                    current_fb_width,
-                    current_fb_height,
-
-                    // 平均 FPS 和帧耗时
-                    stats.fps(),
-                    stats.frame_time_ms(),
-
-                    // 场景几何复杂度
-                    draw_stats.triangles,
-                    draw_stats.draw_calls,
-
-                    // 后处理状态
-                    exposure_ev,
-                    tone_mapping_enabled ? "ON" : "OFF",
-
-                    // 垂直同步设置
-                    vsync_enabled ? "ON" : "OFF"
-                );
-            }
-            // 更新 GLFW 窗口标题
-            glfwSetWindowTitle(window, title);
-        }
+        if (stats.update(glfwGetTime()))
+            update_title(window, state, stats, draw_stats, cuda_image, width, height);
     }
     return exit_code;
 }
