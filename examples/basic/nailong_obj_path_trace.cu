@@ -4,10 +4,8 @@
 #include <GLFW/glfw3.h>
 
 #include "../../src/platform/gl_window.hpp"
-#include "../../src/rendering/rasterizer/gl_program.hpp"
-#include "../../src/rendering/rasterizer/gl_vertex_array.hpp"
-#include "../../src/rendering/rasterizer/gl_post_process.hpp"
-#include "../../src/rendering/rasterizer/gl_image_texture.hpp"
+#include "../../src/rendering/display/post_process_pass.hpp"
+#include "../../src/rendering/display/gl_image_texture.hpp"
 
 #include "../../src/core/input.hpp"
 
@@ -427,62 +425,8 @@ static bool show_cuda_image(
     // 开启垂直同步
     glfwSwapInterval(1);
 
-    // 全屏图像显示无需深度测试和背面剔除
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-
-    // 由后处理 Shader 手动执行 sRGB 编码
-    glDisable(GL_FRAMEBUFFER_SRGB);
-
-    // 创建通用 HDR 后处理程序
-    gl_program post_program_owner;
-    if (!post_program_owner.build(post_vertex_shader_source, post_fragment_shader_source)) {
-        return false;
-    }
-    const GLuint post_program = post_program_owner.id();
-
-    glUseProgram(post_program);
-
-    // 从纹理单元 0 读取 HDR 图像
-    glUniform1i(
-        glGetUniformLocation(
-            post_program,
-            "u_hdr_texture"
-        ),
-        0
-    );
-
-    // CUDA 图像需要垂直翻转
-    glUniform1i(
-        glGetUniformLocation(
-            post_program,
-            "u_flip_y"
-        ),
-        GL_TRUE
-    );
-
-    // 使用正常光照显示模式
-    glUniform1i(
-        glGetUniformLocation(
-            post_program,
-            "u_debug_mode"
-        ),
-        0
-    );
-
-    // 获取曝光参数位置
-    const GLint exposure_location =
-        glGetUniformLocation(
-            post_program,
-            "u_exposure_ev"
-        );
-
-    // 获取 Tone Mapping 开关位置
-    const GLint tone_mapping_location =
-        glGetUniformLocation(
-            post_program,
-            "u_tone_mapping"
-        );
+    post_process_pass post;
+    if (!post.initialize("../../assets/shaders")) return false;
 
     bool success = true;
 
@@ -505,10 +449,6 @@ static bool show_cuda_image(
 
             success = false;
         }
-
-        // 创建全屏三角形所需的空 VAO
-        gl_vertex_array fullscreen_vao;
-        if (!fullscreen_vao.id()) return false;
 
         // 默认曝光和 Tone Mapping 参数
         float exposure_ev = 0.0f;
@@ -628,49 +568,15 @@ static bool show_cuda_image(
 
             glClear(GL_COLOR_BUFFER_BIT);
 
-            // 设置等比例显示区域
-            glViewport(
-                viewport_x,
-                viewport_y,
-                viewport_width,
-                viewport_height
-            );
-
-                        // 激活后处理程序
-            glUseProgram(post_program);
-
-            // 上传曝光参数
-            glUniform1f(
-                exposure_location,
-                exposure_ev
-            );
-
-            // 上传 Tone Mapping 开关
-            glUniform1i(
-                tone_mapping_location,
-                tone_mapping_enabled ? 1 : 0
-            );
-
-            // 绑定 CUDA 路径追踪生成的纹理
-            cuda_texture.bind(0);
-
-            // 绘制全屏三角形
-            glBindVertexArray(fullscreen_vao.id());
-
-            glDrawArrays(
-                GL_TRIANGLES,
-                0,
-                3
-            );
-
-            glBindVertexArray(0);
+            // CUDA 首行在上，显示时仅翻转一次，保留等比例居中的视口。
+            post.draw(cuda_texture.id(), {viewport_x, viewport_y, viewport_width, viewport_height},
+                      {exposure_ev, tone_mapping_enabled, true, 0});
 
             // 显示最终图像
             glfwSwapBuffers(window);
         }
 
-    } // 先释放全屏 VAO 和 HDR 纹理
-    glUseProgram(0);
+    } // 释放 HDR 纹理
     return success;
 }
 

@@ -30,7 +30,7 @@ class gl_image_texture{
             }
 
             glBindTexture(GL_TEXTURE_2D,texture_);
-            
+
             glTexImage2D(
                 GL_TEXTURE_2D,
                 0,

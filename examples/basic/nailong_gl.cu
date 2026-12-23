@@ -8,16 +8,10 @@
 #include "../../src/core/orbit_camera.hpp"
 #include "../../src/core/frame_stats.hpp"
 
-// OpenGL Mesh
-#include "../../src/rendering/rasterizer/gl_mesh.hpp"
-#include "../../src/rendering/rasterizer/gl_texture_2d.hpp"
-#include "../../src/rendering/rasterizer/gl_hdr_framebuffer.hpp"
-#include "../../src/rendering/rasterizer/gl_primitives.hpp"
-#include "../../src/rendering/rasterizer/gl_image_texture.hpp"
 #include "../../src/platform/gl_window.hpp"
-#include "../../src/rendering/rasterizer/gl_program.hpp"
-#include "../../src/rendering/rasterizer/gl_vertex_array.hpp"
-#include "../../src/rendering/rasterizer/gl_post_process.hpp"
+#include "../../src/rendering/rasterizer/raster_renderer.hpp"
+#include "../../src/rendering/display/gl_image_texture.hpp"
+#include "../../src/rendering/display/post_process_pass.hpp"
 
 // CUDA 基础工具
 #include "../../src/gpu/cuda/useful.cuh"
@@ -46,24 +40,7 @@ enum class render_mode {
     path_tracing
 };
 
-enum class solid_type{
-    plane,
-    sphere
-};
-
-struct solid_object{
-    solid_type type;
-
-    math3d::vec3 position;  // 世界空间位置
-    math3d::vec3 scale;     // 缩放比例
-
-    math3d::vec3 base_color; // 线性RGB 基础颜色
-    float roughness;        // 粗糙度
-    float metallic;         // 金属度
-};
-
-
-// 将已有的 CPU Mesh 转换为 OpenGL 所需的顶点和索引格式
+// 将共享的 CPU 网格转换为光栅化顶点。
 static void convert_to_gl_mesh_data(
     const mesh& source,
     std::vector<gl_vertex>& vertices,
@@ -190,431 +167,6 @@ int main() {
 
     glfwSwapInterval(vsync_enabled ? 1 : 0);
 
-    glEnable(GL_DEPTH_TEST);
-
-    // 开启面剔除
-    glEnable(GL_CULL_FACE);
-
-    // 剔除背向摄像机的三角形
-    glCullFace(GL_BACK);
-
-    // 将逆时针排列的三角形定义为正面
-    glFrontFace(GL_CCW);
-
-    // 顶点着色器：把世界坐标先变换到视图空间，再投影到裁剪空间。
-    // UV 原样传给片段着色器。
-    const char* vertex_shader_source = R"(
-    #version 330 core
-
-    // 顶点属性
-    layout (location = 0) in vec3 in_position;
-    layout (location = 1) in vec2 in_uv;
-    layout (location = 2) in vec3 in_normal;
-
-    // MVP 矩阵
-    uniform mat4 u_model;
-    uniform mat4 u_view;
-    uniform mat4 u_projection;
-
-    // 输出给片段着色器
-    out vec2 v_uv;
-    out vec3 v_world_normal;
-    out vec3 v_world_position;
-
-    void main() {
-        // 局部坐标 -> 世界坐标
-        vec4 world_position = u_model * vec4(in_position, 1.0);
-
-        v_world_position = world_position.xyz;
-
-        // 世界坐标 -> 裁剪坐标
-        gl_Position =
-            u_projection * u_view * world_position;
-
-        // 计算法线矩阵，正确处理非均匀缩放
-        mat3 normal_matrix =
-            transpose(inverse(mat3(u_model)));
-
-        // 将法线变换到世界空间
-        v_world_normal =
-            normalize(normal_matrix * in_normal);
-
-        // 传递纹理坐标
-        v_uv = in_uv;
-    }
-    )";
-
-    // 片段着色器：用插值后的 UV 从 2D 纹理采样。
-    const char* fragment_shader_source = R"(
-    #version 330 core
-
-    // 从顶点着色器接收插值后的属性
-    in vec2 v_uv;
-    in vec3 v_world_normal;
-    in vec3 v_world_position;
-
-    out vec4 out_color;
-
-    // ================= PBR 材质纹理 =================
-
-    // 基础颜色
-    uniform sampler2D u_base_color_texture;
-
-    // 粗糙度
-    uniform sampler2D u_roughness_texture;
-
-    // 金属度
-    uniform sampler2D u_metallic_texture;
-
-    // 三个位分别表示颜色、粗糙度和金属度贴图存在。
-    uniform int u_texture_mask;
-
-    // 无贴图物体使用的线性基础颜色
-    uniform vec3 u_base_color;
-
-    // 无贴图物体的粗糙度
-    uniform float u_roughness;
-
-    // 无贴图物体的金属度
-    uniform float u_metallic;
-
-    // 材质调试显示模式
-    // 0：正常光照
-    // 1：基础颜色
-    // 2：粗糙度
-    // 3：金属度
-    uniform int u_debug_mode;
-
-    // 从物体表面指向光源的世界空间方向
-    uniform vec3 u_light_direction;
-
-    // 方向光颜色及强度
-    uniform vec3 u_light_color;
-
-    // 环境光颜色及强度
-    uniform vec3 u_ambient_color;
-
-    // 摄像机的世界空间位置
-    uniform vec3 u_camera_position;
-
-    // 圆周率，用于 BRDF 归一化
-    const float PI = 3.14159265358979323846;
-
-    // GGX 法线分布函数（Normal Distribution Function）
-    // 描述微表面法线在半程向量 H 附近的分布密度
-    float ggx_distribution(
-        float NdotH,
-        float roughness
-    ) {
-        // 将感知粗糙度转换为 GGX 分布参数
-        float alpha = roughness * roughness;
-
-        // GGX 公式使用 alpha 的平方
-        float alpha_squared = alpha * alpha;
-
-        // 法线与半程向量夹角余弦的平方
-        float NdotH_squared = NdotH * NdotH;
-
-        // GGX 分母中的括号部分
-        float denominator =
-            NdotH_squared * (alpha_squared - 1.0)
-            + 1.0;
-
-        return alpha_squared /
-            (PI * denominator * denominator);
-    }
-
-    // Schlick 菲涅尔近似
-    // 根据观察方向和微表面法线之间的夹角计算反射率
-    vec3 fresnel_schlick(
-        float VdotH,
-        vec3 F0
-    ) {
-        // 防止浮点误差导致余弦值超出范围
-        float cosine = clamp(VdotH, 0.0, 1.0);
-
-        // 菲涅尔角度因子
-        float factor = pow(
-            1.0 - cosine,
-            5.0
-        );
-
-        // 在基础反射率 F0 和完全反射之间插值
-        return F0 + (vec3(1.0) - F0) * factor;
-    }
-
-    // GGX-Smith 单方向几何可见性函数
-    // NdotDirection 可以是 NdotV 或 NdotL
-    float ggx_smith_g1(
-        float NdotDirection,
-        float roughness
-    ) {
-        float alpha = roughness * roughness;
-        float alpha_squared = alpha * alpha;
-
-        float direction_squared =
-            NdotDirection * NdotDirection;
-
-        // 计算公式中的平方根部分
-        float root = sqrt(
-            alpha_squared
-            + (1.0 - alpha_squared)
-            * direction_squared
-        );
-
-        float denominator =
-            NdotDirection + root;
-
-        return (2.0 * NdotDirection)
-            / denominator;
-    }
-
-    // Smith 几何遮蔽函数
-    // 同时考虑入射光方向和观察方向的微表面遮挡
-    float ggx_geometry_smith(
-        float NdotV,
-        float NdotL,
-        float roughness
-    ) {
-        // 摄像机方向的可见性
-        float G_view =
-            ggx_smith_g1(NdotV, roughness);
-
-        // 光源方向的可见性
-        float G_light =
-            ggx_smith_g1(NdotL, roughness);
-
-        return G_view * G_light;
-    }
-
- // Cook-Torrance 微表面 BRDF
-    // 输入方向均为世界空间中的单位向量
-    vec3 cook_torrance_brdf(
-        vec3 N,
-        vec3 V,
-        vec3 L,
-        vec3 base_color,
-        float metallic,
-        float roughness
-    ) {
-        // 法线与观察方向的夹角余弦
-        float NdotV = clamp(dot(N, V), 0.0, 1.0);
-
-        // 法线与光源方向的夹角余弦
-        float NdotL = clamp(dot(N, L), 0.0, 1.0);
-
-        // 光源或摄像机位于表面背面时，没有直接反射贡献
-        if (NdotV <= 0.0 || NdotL <= 0.0) {
-            return vec3(0.0);
-        }
-
-        // 防止两个方向接近完全相反时归一化零向量
-        vec3 half_sum = V + L;
-
-        if (dot(half_sum, half_sum) < 1e-10) {
-            return vec3(0.0);
-        }
-
-        // 半程向量
-        vec3 H = normalize(half_sum);
-
-        float NdotH = clamp(dot(N, H), 0.0, 1.0);
-        float VdotH = clamp(dot(V, H), 0.0, 1.0);
-
-        // 将材质参数限制在有效范围内
-        metallic = clamp(metallic, 0.0, 1.0);
-        roughness = clamp(roughness, 0.04, 1.0);
-
-        // ================= 基础反射率 =================
-
-        // 非金属使用默认的 4% 反射率
-        // 金属使用基础颜色作为反射率
-        vec3 F0 = mix(
-            vec3(0.04),
-            base_color,
-            metallic
-        );
-
-        // ================= 微表面模型 =================
-
-        // D：GGX 法线分布函数
-        float D = ggx_distribution(
-            NdotH,
-            roughness
-        );
-
-        // F：Schlick 菲涅尔反射
-        vec3 F = fresnel_schlick(
-            VdotH,
-            F0
-        );
-
-        // G：Smith 几何遮蔽
-        float G = ggx_geometry_smith(
-            NdotV,
-            NdotL,
-            roughness
-        );
-
-        // ================= 镜面反射 =================
-
-        float denominator =
-            4.0 * NdotV * NdotL;
-
-        vec3 specular =
-            (D * G * F) / denominator;
-
-        // ================= 漫反射 =================
-
-        // 剩余可参与漫反射的能量比例
-        vec3 kD =
-            (vec3(1.0) - F)
-            * (1.0 - metallic);
-
-        vec3 diffuse =
-            kD * base_color / PI;
-
-        // 返回完整 BRDF
-        return diffuse + specular;
-    }
-
-    void main() {
-        // ================= 获取材质属性 =================
-        // 每个通道独立回退，允许同一模型混用纯色和部分贴图材质。
-        vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
-        vec3 base_color = (u_texture_mask & 1) != 0
-            ? texture(u_base_color_texture, uv).rgb : u_base_color;
-        float roughness = (u_texture_mask & 2) != 0
-            ? texture(u_roughness_texture, uv).r : u_roughness;
-        float metallic = (u_texture_mask & 4) != 0
-            ? texture(u_metallic_texture, uv).r : u_metallic;
-
-        // ================= 材质调试视图 =================
-
-        // 保留线性基础颜色，交给后处理阶段编码
-        if (u_debug_mode == 1) {
-            out_color = vec4(base_color, 1.0);
-            return;
-        }
-
-        // 模式 2：将粗糙度映射为灰度
-        if (u_debug_mode == 2) {
-            out_color = vec4(
-                vec3(roughness),
-                1.0
-            );
-            return;
-        }
-
-        // 模式 3：将金属度映射为灰度
-        if (u_debug_mode == 3) {
-            out_color = vec4(
-                vec3(metallic),
-                1.0
-            );
-            return;
-        }
-
-        // 测试
-        // roughness = 0.3;
-        // metallic = 1.0;
-
-        // N：表面单位法线
-        vec3 N = normalize(v_world_normal);
-
-        // L：表面指向光源的单位方向
-        vec3 L = normalize(u_light_direction);
-
-        // V：表面指向摄像机的单位方向
-        vec3 V = normalize(
-            u_camera_position - v_world_position
-        );
-
-        // ================= Cook-Torrance PBR =================
-        // 当前片段的 BRDF
-        vec3 brdf = cook_torrance_brdf(
-            N,
-            V,
-            L,
-            base_color,
-            metallic,
-            roughness
-        );
-
-        // 光源方向与表面法线之间的夹角余弦
-        float NdotL = max(dot(N, L), 0.0);
-
-        // ================= 直接光照 =================
-
-        // BRDF × 入射光强度 × 投影余弦
-        vec3 direct_light =
-            brdf * u_light_color * NdotL;
-
-        // ================= 环境光 =================
-
-        // 暂时使用常量环境光近似间接漫反射
-        // 金属材质的漫反射贡献较少
-        vec3 ambient =
-            base_color
-            * u_ambient_color
-            * (1.0 - metallic);
-
-        // ================= 光照合成 =================
-
-        vec3 final_color =
-            ambient + direct_light;
-
-        // 将完整的线性 HDR 光照结果写入浮点纹理, 保留大于 1.0 的颜色值
-        out_color = vec4(final_color, 1.0);
-    }
-    )";
-
-
-
-    // 创建场景 PBR 光照程序
-    gl_program shader_program_owner;
-    if (!shader_program_owner.build(vertex_shader_source, fragment_shader_source)) {
-        return 1;
-    }
-    const GLuint shader_program = shader_program_owner.id();
-
-    // ================= 设置纹理采样器 =================
-    glUseProgram(shader_program);
-
-    // 基础颜色使用纹理单元 0
-    glUniform1i(
-        glGetUniformLocation(
-            shader_program,
-            "u_base_color_texture"
-        ),
-        0
-    );
-
-    // 粗糙度使用纹理单元 1
-    glUniform1i(
-        glGetUniformLocation(
-            shader_program,
-            "u_roughness_texture"
-        ),
-        1
-    );
-
-    // 金属度使用纹理单元 2
-    glUniform1i(
-        glGetUniformLocation(
-            shader_program,
-            "u_metallic_texture"
-        ),
-        2
-    );
-
-    // 获取调试模式 uniform 的位置
-    const GLint debug_mode_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_debug_mode"
-        );
-
     // ================= 光照参数 =================
 
     // 世界空间中从物体指向光源的方向
@@ -643,56 +195,6 @@ int main() {
         0.25f
     );
 
-    // 获取光照 uniform 的位置
-    const GLint light_direction_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_light_direction"
-        );
-
-    const GLint light_color_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_light_color"
-        );
-
-    const GLint ambient_color_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_ambient_color"
-        );
-
-    // 摄像机位置
-    const GLint camera_position_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_camera_position"
-        );
-
-    // 上传方向光方向
-    glUniform3f(
-        light_direction_location,
-        light_direction.x,
-        light_direction.y,
-        light_direction.z
-    );
-
-    // 上传方向光颜色
-    glUniform3f(
-        light_color_location,
-        light_color.x,
-        light_color.y,
-        light_color.z
-    );
-
-    // 上传环境光颜色
-    glUniform3f(
-        ambient_color_location,
-        ambient_color.x,
-        ambient_color.y,
-        ambient_color.z
-    );
-
     // 与 CUDA 离线路径追踪使用相同的初始相机参数
     const orbit_camera initial_camera(
         math3d::vec3(4.0f, 3.0f, 6.0f),
@@ -707,45 +209,6 @@ int main() {
 
     // OpenGL 透视矩阵使用弧度
     const float fov_y = math3d::radians(fov_degrees);
-
-    // 获取模型矩阵在着色器中的 uniform 位置
-    const GLint model_location = glGetUniformLocation(shader_program, "u_model");
-
-    // ================= 材质参数位置 =================
-    const GLint texture_mask_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_texture_mask"
-        );
-
-    const GLint base_color_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_base_color"
-        );
-
-    const GLint roughness_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_roughness"
-        );
-
-    const GLint metallic_location =
-        glGetUniformLocation(
-            shader_program,
-            "u_metallic"
-        );
-
-    const GLint view_location =
-        glGetUniformLocation(shader_program, "u_view");
-
-    const GLint projection_location =
-        glGetUniformLocation(shader_program, "u_projection");
-
-    if (view_location < 0 || projection_location < 0 || model_location < 0) {
-        std::fprintf(stderr, "Failed to find matrix uniforms.\n");
-        return 1;
-    }
 
     // ================= 模型资源路径 =================
 
@@ -779,87 +242,17 @@ int main() {
         return 1;
     }
 
-    // ================= 加载 PBR 材质纹理 =================
-    // 每个 MTL 材质占三个槽位，最后一组留给没有 usemtl 的面。
-    const obj_material fallback;
-    std::vector<gl_texture_2d> textures((source.materials.size() + 1) * 3);
-    bool uploaded = true;
-    for (size_t i = 0; i < source.materials.size() && uploaded; ++i) {
-        const auto& mat = source.materials[i];
-        auto upload = [&](int slot, const auto& image, gl_texture_type type) {
-            if (!image) return true;
-            return textures[3 * i + slot].upload(*image, type);
-        };
-        uploaded = upload(0, mat.base_image, gl_texture_type::BASE_COLOR) &&
-                   upload(1, mat.roughness_image, gl_texture_type::ROUGHNESS) &&
-                   upload(2, mat.metallic_image, gl_texture_type::METALLIC);
-    }
-    if (!uploaded) {
-        std::fprintf(stderr, "Failed to upload OBJ textures.\n");
+    // GL 资源随窗口存活，初始化时一次性加载着色器、材质及 uniform 位置。
+    const std::string shader_dir = "../../assets/shaders";
+    raster_renderer raster(vertices, indices);
+    post_process_pass post;
+    if (!raster.initialize(shader_dir, {light_direction, light_color, ambient_color},
+                           source.materials, converted.triangle_material_ids) ||
+        !post.initialize(shader_dir)) {
+        std::fprintf(stderr, "Failed to initialize rendering passes.\n");
         return 1;
     }
-
-    // 只合并连续且材质相同的三角形，保持 CUDA 和 OpenGL 的面顺序一致。
-    struct material_range { size_t first, count, slot; };
-    std::vector<material_range> ranges;
-    for (size_t face = 0; face < converted.triangle_material_ids.size(); ++face) {
-        const int id = converted.triangle_material_ids[face];
-        const auto slot = id >= 0 && static_cast<size_t>(id) < source.materials.size()
-            ? static_cast<size_t>(id) : source.materials.size();
-        if (ranges.empty() || ranges.back().slot != slot) ranges.push_back({3 * face, 0, slot});
-        ranges.back().count += 3;
-    }
-
-    // 创建后处理着色器程序
-    gl_program post_program_owner;
-    if (!post_program_owner.build(post_vertex_shader_source, post_fragment_shader_source)) {
-        return 1;
-    }
-    const GLuint post_program = post_program_owner.id();
-
-    // 激活后处理程序
-    glUseProgram(post_program);
-
-    // 不同渲染后端使用不同的图像原点
-    const GLint flip_y_location =
-        glGetUniformLocation(
-            post_program,
-            "u_flip_y"
-        );
-
-    // HDR 颜色纹理使用纹理单元 0
-    glUniform1i(
-        glGetUniformLocation(
-            post_program,
-            "u_hdr_texture"
-        ),
-        0
-    );
-
-    // 获取曝光参数位置
-    const GLint exposure_location =
-        glGetUniformLocation(
-            post_program,
-            "u_exposure_ev"
-        );
-
-    // 获取 Tone Mapping 开关位置
-    const GLint tone_mapping_location =
-        glGetUniformLocation(
-            post_program,
-            "u_tone_mapping"
-        );
-
-    // 后处理阶段也需要知道当前调试模式
-    const GLint post_debug_mode_location =
-        glGetUniformLocation(
-            post_program,
-            "u_debug_mode"
-        );
-
     int exit_code = 0;
-    // HDR 离屏渲染目标
-    gl_hdr_framebuffer hdr_buffer;
 
     // ================= 渲染模式 =================
 
@@ -934,34 +327,14 @@ int main() {
     // 记录端到端计时起点
     double profile_start_time = 0.0;
 
-    // 全屏三角形需要一个有效的 VAO
-    // 顶点位置由 gl_VertexID 生成，无需 VBO
-    gl_vertex_array fullscreen_vao;
-    if (!fullscreen_vao.id()) return 1;
-
     // 初始曝光补偿为 0 档，亮度倍率为 1
     float exposure_ev = 0.0f;
 
     // 默认开启 Reinhard 色调映射
     bool tone_mapping_enabled = true;
 
-    // 创建奶龙模型的 OpenGL GPU 资源
-    gl_mesh nailong(
-        vertices.data(),
-        vertices.size(),
-        indices.data(),
-        indices.size()
-    );
-
-    // 创建地面 Mesh
-    gl_mesh ground = make_gl_plane();
-
-    // 创建单位球 Mesh
-    // 后续三个不同材质的球共用这一份几何数据
-    gl_mesh sphere = make_gl_uv_sphere();
-
     // OpenGL 和 CUDA 共用的场景物体参数
-    const solid_object solid_objects[] = {
+    const std::vector<solid_object> solid_objects = {
 
         // 灰色地面
         {
@@ -1002,77 +375,6 @@ int main() {
             0.18f,
             0.0f
         }
-    };
-
-    // 当前帧提交的场景三角形数量
-    size_t scene_triangle_count = 0;
-
-    // 当前帧 OpenGL 绘制调用次数
-    unsigned int draw_call_count = 0;
-
-    // 统一执行场景 Mesh 绘制和统计
-    auto draw_scene_mesh = [&](const gl_mesh& geometry) {
-
-        geometry.draw();
-
-        // 统计本次绘制提交的三角形
-        scene_triangle_count += geometry.triangle_count();
-
-        // 统计一次 Draw Call
-        ++draw_call_count;
-    };
-
-    // 绘制使用固定 PBR 材质参数的物体
-    // 调用前需要确保当前激活的是场景 PBR Shader
-    auto draw_solid_object = [&](
-        const gl_mesh& geometry,
-        const math3d::vec3& position,
-        const math3d::vec3& scale,
-        const math3d::vec3& base_color,
-        float roughness,
-        float metallic
-    ) {
-        // 构建物体独立的模型矩阵
-        const math3d::mat4 object_model =
-            math3d::translate(position)
-            * math3d::scale(scale);
-
-        // 上传当前物体的模型矩阵
-        glUniformMatrix4fv(
-            model_location,
-            1,
-            GL_FALSE,
-            &object_model.m[0][0]
-        );
-
-        // 当前物体使用固定材质参数
-        glUniform1i(
-            texture_mask_location,
-            GL_FALSE
-        );
-
-        // 上传基础颜色，输入值为线性 RGB
-        glUniform3f(
-            base_color_location,
-            base_color.x,
-            base_color.y,
-            base_color.z
-        );
-
-        // 上传粗糙度
-        glUniform1f(
-            roughness_location,
-            roughness
-        );
-
-        // 上传金属度
-        glUniform1f(
-            metallic_location,
-            metallic
-        );
-
-        // 执行绘制并统计三角形和 Draw Call
-        draw_scene_mesh(geometry);
     };
 
     // ================= 模型变换参数 =================
@@ -1934,24 +1236,6 @@ int main() {
             continue;
         }
 
-        // 只有光栅化模式需要 OpenGL HDR Framebuffer
-        if (!use_cuda &&
-            !hdr_buffer.resize(
-                current_fb_width,
-                current_fb_height
-            )) {
-            
-            std::fprintf(
-                stderr,
-                "Failed to resize HDR framebuffer to %d x %d.\n",
-                current_fb_width,
-                current_fb_height
-            );
-
-            exit_code = 1;
-            break;
-        }
-
         // 根据帧缓冲区尺寸计算宽高比
         const float aspect =
             static_cast<float>(current_fb_width)
@@ -2008,276 +1292,109 @@ int main() {
         // 将线性 PBR 光照结果写入 HDR 帧缓冲
         // ==============================================
 
-        // 每帧重新统计，避免跨帧累加
-        scene_triangle_count = 0;
-        draw_call_count = 0;
-
-        // ================= OpenGL 光栅化 =================
+        raster_stats draw_stats{};
         if (!use_cuda) {
-
-            hdr_buffer.bind();
-
-        // 三维模型绘制需要深度测试和背面剔除
-        glEnable(GL_DEPTH_TEST);
-        glEnable(GL_CULL_FACE);
-
-        // alpha=0 标记没有模型覆盖的背景像素
-        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-
-        glClear(
-            GL_COLOR_BUFFER_BIT |
-            GL_DEPTH_BUFFER_BIT
-        );
-
-        // 使用 PBR 光照程序
-        glUseProgram(shader_program);
-
-        // 上传当前显示模式
-        glUniform1i(
-            debug_mode_location,
-            debug_mode
-        );
-
-        // 获取当前帧摄像机的世界空间位置
-        const math3d::vec3 camera_position = cam.position();
-
-        // 上传摄像机位置，用于计算镜面反射方向
-        glUniform3f(
-            camera_position_location,
-            camera_position.x,
-            camera_position.y,
-            camera_position.z
-        );
-
-        // 将 CPU 计算出的模型矩阵上传到 GPU
-        glUniformMatrix4fv(
-            model_location,
-            1,
-            GL_FALSE,
-            &model.m[0][0]
-        );
-
-        // math3d::mat4 是列主序，GL_FALSE 表示不转置。
-        glUniformMatrix4fv(
-            view_location,
-            1,
-            GL_FALSE,
-            &view.m[0][0]
-        );
-
-        glUniformMatrix4fv(
-            projection_location,
-            1,
-            GL_FALSE,
-            &projection.m[0][0]
-        );
-
-        // 逐段绑定该材质拥有的贴图，并为缺失通道提供相同的 CPU 标量。
-        for (const auto& range : ranges) {
-            const auto& mat = range.slot < source.materials.size()
-                ? source.materials[range.slot] : fallback;
-            int mask = 0;
-            for (int unit = 0; unit < 3; ++unit) {
-                const auto texture = textures[range.slot * 3 + unit].id();
-                glActiveTexture(GL_TEXTURE0 + unit);
-                glBindTexture(GL_TEXTURE_2D, texture);
-                if (texture) mask |= 1 << unit;
+            const raster_frame frame_data{current_fb_width, current_fb_height,
+                                          model, view, projection, cam.position(), debug_mode};
+            if (!raster.draw(frame_data, solid_objects, draw_stats)) {
+                std::fprintf(stderr, "Raster render failed at %d x %d.\n",
+                             current_fb_width, current_fb_height);
+                exit_code = 1;
+                break;
             }
-            glUniform1i(texture_mask_location, mask);
-            glUniform3fv(base_color_location, 1, mat.base_color.data());
-            glUniform1f(roughness_location, mat.roughness);
-            glUniform1f(metallic_location, mat.metallic);
-            nailong.draw_range(range.first, range.count);
-            scene_triangle_count += range.count / 3;
-            ++draw_call_count;
-        }
-        glActiveTexture(GL_TEXTURE0);
+        } else {
+            // 判断模型矩阵是否发生变化
+            const bool model_changed =
+                !cuda_scene_ready ||
+                std::memcmp(
+                    cached_model.m,
+                    model.m,
+                    sizeof(model.m)
+                ) != 0;
 
-        // 根据共享场景参数绘制地面和球体
-        for (const solid_object& object : solid_objects) {
+            // 判断相机矩阵是否发生变化
+            const bool camera_changed =
+                std::memcmp(
+                    cached_view.m,
+                    view.m,
+                    sizeof(view.m)
+                ) != 0;
 
-            // 根据类型选择 OpenGL Mesh
-            const gl_mesh& geometry =
-                object.type == solid_type::plane
-                ? ground
-                : sphere;
+            // 判断窗口尺寸是否发生变化
+            const bool resolution_changed =
+                cached_width != current_fb_width ||
+                cached_height != current_fb_height;
 
-            draw_solid_object(
-                geometry,
-                object.position,
-                object.scale,
-                object.base_color,
-                object.roughness,
-                object.metallic
-            );
-        }
-    } // OpenGL 光栅化结束
-    // ================= CUDA 路径追踪 =================
-    else {
+            std::string cuda_error;
 
-        // 判断模型矩阵是否发生变化
-        const bool model_changed =
-            !cuda_scene_ready ||
-            std::memcmp(
-                cached_model.m,
-                model.m,
-                sizeof(model.m)
-            ) != 0;
+            // ================= 更新 CUDA 场景 =================
+            if(model_changed){
+                // 旧场景和旧图像已经失效
+                cuda_scene_ready = false;
+                cuda_image_valid = false;
 
-        // 判断相机矩阵是否发生变化
-        const bool camera_changed =
-            std::memcmp(
-                cached_view.m,
-                view.m,
-                sizeof(view.m)
-            ) != 0;
+                if(!rebuild_cuda_scene(model, cuda_error)){
+                    fallback_to_rasterization("scene rebuild",cuda_error);
+                    continue;
+                }
 
-        // 判断窗口尺寸是否发生变化
-        const bool resolution_changed =
-            cached_width != current_fb_width ||
-            cached_height != current_fb_height;
-
-        std::string cuda_error;
-
-        // ================= 更新 CUDA 场景 =================
-        if(model_changed){
-            // 旧场景和旧图像已经失效
-            cuda_scene_ready = false;
-            cuda_image_valid = false;
-
-            if(!rebuild_cuda_scene(model, cuda_error)){
-                fallback_to_rasterization("scene rebuild",cuda_error);
-                continue;
+                cached_model = model;
+                cuda_scene_ready = true;
             }
 
-            cached_model = model;
-            cuda_scene_ready = true;
-        }
+            // ================= 判断是否需要重新渲染 =================
+            // 手动单次测试，或者自动化连续测试
+            profiling = benchmark.running() || frame.was_key_pressed(key_code::P);
+            if (profiling) {
+                // 清空上一次的性能数据
+                profile = {};
 
-        // ================= 判断是否需要重新渲染 =================
-        // 手动单次测试，或者自动化连续测试
-        profiling = benchmark.running() || frame.was_key_pressed(key_code::P);
-        if (profiling) {
-            // 清空上一次的性能数据
-            profile = {};
+                // 强制让旧图像缓存失效
+                cuda_image_valid = false;
 
-            // 强制让旧图像缓存失效
-            cuda_image_valid = false;
+                // 等待之前的 OpenGL 绘制完成
+                // 避免上一帧的任务影响本次测量
+                glFinish();
 
-            // 等待之前的 OpenGL 绘制完成
-            // 避免上一帧的任务影响本次测量
-            glFinish();
-
-            // 开始测量端到端渲染耗时
-            profile_start_time = glfwGetTime();
-        }
-
-        const bool need_render =
-            !cuda_image_valid ||
-            camera_changed ||
-            resolution_changed;
-
-        if (need_render) {
-            cuda_image_valid = false;
-
-            if(!render_cuda_image(
-                    current_fb_width,
-                    current_fb_height,
-                    cuda_error
-            )){
-                fallback_to_rasterization("rendering",cuda_error);
-                continue;
+                // 开始测量端到端渲染耗时
+                profile_start_time = glfwGetTime();
             }
 
-            // 只有渲染成功后才更新缓存状态
-            cached_view = view;
-            cached_width = current_fb_width;
-            cached_height = current_fb_height;
+            const bool need_render =
+                !cuda_image_valid ||
+                camera_changed ||
+                resolution_changed;
 
-            cuda_image_valid = true;
+            if (need_render) {
+                cuda_image_valid = false;
+
+                if(!render_cuda_image(
+                        current_fb_width,
+                        current_fb_height,
+                        cuda_error
+                )){
+                    fallback_to_rasterization("rendering",cuda_error);
+                    continue;
+                }
+
+                // 只有渲染成功后才更新缓存状态
+                cached_view = view;
+                cached_width = current_fb_width;
+                cached_height = current_fb_height;
+
+                cuda_image_valid = true;
+            }
         }
-    }
 
         // ==============================================
         // Pass 2：后处理
         // HDR -> Exposure -> Tone Mapping -> sRGB
         // ==============================================
 
-        // 恢复窗口默认帧缓冲
-        gl_hdr_framebuffer::unbind();
-
-        // 恢复窗口视口
-        glViewport(
-            0,
-            0,
-            current_fb_width,
-            current_fb_height
-        );
-
-        // 全屏后处理不需要深度测试与背面剔除
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_CULL_FACE);
-
-        // 激活后处理程序
-        glUseProgram(post_program);
-
-        // 上传曝光补偿
-        glUniform1f(
-            exposure_location,
-            exposure_ev
-        );
-
-        // 上传色调映射开关
-        glUniform1i(
-            tone_mapping_location,
-            tone_mapping_enabled ? 1 : 0
-        );
-
-        // ================= 统一后处理 =================
-
-        // CUDA 图像需要垂直翻转
-        glUniform1i(
-            flip_y_location,
-            use_cuda ? GL_TRUE : GL_FALSE
-        );
-
-        // CUDA 当前只支持正常渲染视图
-        glUniform1i(
-            post_debug_mode_location,
-            use_cuda ? 0 : debug_mode
-        );
-
-        // 根据渲染模式选择 HDR 纹理
-        const GLuint display_texture =
-            use_cuda
-            ? cuda_image.id()
-            : hdr_buffer.color_texture();
-
-        // 将选中的纹理交给后处理 Shader
-        glActiveTexture(GL_TEXTURE0);
-
-        glBindTexture(
-            GL_TEXTURE_2D,
-            display_texture
-        );
-
-        // 绘制全屏三角形
-        glBindVertexArray(fullscreen_vao.id());
-
-        glDrawArrays(
-            GL_TRIANGLES,
-            0,
-            3
-        );
-
-        // 全屏后处理也属于一次 Draw Call
-        ++draw_call_count;
-
-        glBindVertexArray(0);
-
-        glBindTexture(GL_TEXTURE_2D, 0);
-
-        // 将最终结果显示到窗口
+        const GLuint display_texture = use_cuda ? cuda_image.id() : raster.color_texture();
+        post.draw(display_texture, {0, 0, current_fb_width, current_fb_height},
+                  {exposure_ev, tone_mapping_enabled, use_cuda, use_cuda ? 0 : debug_mode});
+        ++draw_stats.draw_calls;
         glfwSwapBuffers(window);
         // ================= 输出性能测试报告 =================
         if (use_cuda && profiling) {
@@ -2451,8 +1568,8 @@ int main() {
                     stats.frame_time_ms(),
 
                     // 场景几何复杂度
-                    scene_triangle_count,
-                    draw_call_count,
+                    draw_stats.triangles,
+                    draw_stats.draw_calls,
 
                     // 后处理状态
                     exposure_ev,
@@ -2466,6 +1583,5 @@ int main() {
             glfwSetWindowTitle(window, title);
         }
     }
-    glUseProgram(0);
     return exit_code;
 }

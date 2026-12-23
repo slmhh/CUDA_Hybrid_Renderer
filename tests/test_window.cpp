@@ -4,7 +4,7 @@
 #include "../src/rendering/rasterizer/gl_program.hpp"
 #include "../src/rendering/rasterizer/gl_vertex_array.hpp"
 #include "../src/rendering/rasterizer/gl_texture_2d.hpp"
-#include "../src/rendering/rasterizer/gl_post_process.hpp"
+#include "../src/rendering/display/post_process_pass.hpp"
 #include <cstdio>
 #include <type_traits>
 #include <utility>
@@ -28,12 +28,21 @@ int main() {
         GLuint program = 0, texture = 0, vao = 0;
         {
             gl_program original;
-            CHECK(original.build(post_vertex_shader_source, post_fragment_shader_source));
+            const std::string vertex = "assets/shaders/fullscreen.vert";
+            const std::string fragment = "assets/shaders/post_process.frag";
+            GLint exposure = -1;
+            CHECK(original.load(vertex, fragment, {{"u_exposure_ev", exposure}}));
+            CHECK(exposure >= 0);
             program = original.id();
             gl_program moved(std::move(original));
             CHECK(!original.id() && moved.id() == program && glIsProgram(program));
-            // 模拟编译失败，已有程序仍然有效。
-            CHECK(!moved.build(nullptr, post_fragment_shader_source));
+            // 文件缺失或必要 uniform 不存在时，旧程序和已有位置缓存仍然有效。
+            if (pass == 0) {
+                const GLint saved = exposure;
+                CHECK(!moved.load(vertex, "assets/shaders/__missing__.frag"));
+                CHECK(!moved.load(vertex, fragment, {{"u_missing", exposure}}));
+                CHECK(exposure == saved);
+            }
             CHECK(moved.id() == program);
 
             image_data image;
