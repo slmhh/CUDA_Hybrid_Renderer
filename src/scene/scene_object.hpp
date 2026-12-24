@@ -5,14 +5,6 @@
 
 #include "solid_object.hpp"
 
-using object_id = std::uint64_t;
-#pragma once
-
-#include <cstdint>
-#include <string>
-
-#include "solid_object.hpp"
-
 // 场景对象的唯一标识符
 using object_id = std::uint64_t;
 
