@@ -12,12 +12,14 @@ class scene{
     public:
         object_id add_solid(
             std::string name,
-            const solid_object& solid
+            const solid_properties& solid,
+            const transform& local_transform = transform{}
         ){
             scene_object object;
 
             object.id = next_id_++;
             object.name = std::move(name);
+            object.local_transform = local_transform;
             object.solid = solid;
 
             const object_id id = object.id;

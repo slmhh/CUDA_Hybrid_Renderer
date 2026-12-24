@@ -4,6 +4,7 @@
 #include <string>
 
 #include "solid_object.hpp"
+#include "transform.hpp"
 
 // 场景对象的唯一标识符
 using object_id = std::uint64_t;
@@ -16,5 +17,6 @@ struct scene_object{
     object_id id = invalid_object_id;   // 当前场景中的唯一 ID
     std::string name;                   // 用于编辑器显示和调试的对象名称
     bool visible = true;                 // 是否参与渲染
-    solid_object solid{};
+    transform local_transform{};
+    solid_properties solid{};
 };
