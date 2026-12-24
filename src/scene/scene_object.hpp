@@ -14,9 +14,21 @@ inline constexpr object_id invalid_object_id = 0;
 
 // 场景中的独立对象
 struct scene_object{
-    object_id id = invalid_object_id;   // 当前场景中的唯一 ID
+    friend class scene;
     std::string name;                   // 用于编辑器显示和调试的对象名称
     bool visible = true;                 // 是否参与渲染
     transform local_transform{};
     solid_properties solid{};
+    object_id id() const noexcept {
+        return id_;
+    }
+    object_id parent_id() const noexcept {
+        return parent_id_;
+    }
+    bool is_root() const noexcept {
+        return parent_id_ == invalid_object_id;
+    }
+    private:
+        object_id id_ = invalid_object_id;
+        object_id parent_id_ = invalid_object_id;
 };
