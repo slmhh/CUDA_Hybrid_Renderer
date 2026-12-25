@@ -51,24 +51,24 @@ int main() {
 
     // 测试修改对象
     object->visible = false;
-    object->local_transform.position.x = 5.0f;
+    CHECK(world.set_position(id1, {5.0f, 0.0f, 0.0f}));
 
     CHECK(!world.find(id1)->visible);
-    CHECK(world.find(id1)->local_transform.position.x == 5.0f);
+    CHECK(world.find(id1)->local_transform().position.x == 5.0f);
 
     // 测试对象是否正确保存初始变换
     const scene_object* object_b = world.find(id2);
 
     CHECK(object_b != nullptr);
-    CHECK(object_b->local_transform.position.x == 10.0f);
-    CHECK(object_b->local_transform.scale.x == 2.0f);
+    CHECK(object_b->local_transform().position.x == 10.0f);
+    CHECK(object_b->local_transform().scale.x == 2.0f);
 
     // 测试两个对象的变换是否独立
-    CHECK(object->local_transform.position.x == 5.0f);
-    CHECK(object_b->local_transform.position.x == 10.0f);
+    CHECK(object->local_transform().position.x == 5.0f);
+    CHECK(object_b->local_transform().position.x == 10.0f);
 
     // 测试通过 SceneObject 获取局部矩阵
-    const math3d::mat4 model = object_b->local_transform.local_matrix();
+    const math3d::mat4 model = object_b->local_transform().local_matrix();
 
     // 初始顶点 (1,0,0)
     // 缩放后为 (2,0,0)
@@ -84,7 +84,7 @@ int main() {
     initial_transform.position.x = 999.0f;
 
     // Scene 中保存的是独立副本，不应受到影响
-    CHECK(object_b->local_transform.position.x == 10.0f);
+    CHECK(object_b->local_transform().position.x == 10.0f);
 
     // 测试删除对象
     CHECK(world.remove(id1));

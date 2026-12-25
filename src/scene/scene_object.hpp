@@ -17,8 +17,8 @@ struct scene_object{
     friend class scene;
     std::string name;                   // 用于编辑器显示和调试的对象名称
     bool visible = true;                 // 是否参与渲染
-    transform local_transform{};
     solid_properties solid{};
+    
     object_id id() const noexcept {
         return id_;
     }
@@ -27,6 +27,9 @@ struct scene_object{
     }
     bool is_root() const noexcept {
         return parent_id_ == invalid_object_id;
+    }
+    const transform& local_transform() const noexcept {
+        return local_transform_;
     }
     const math3d::mat4& world_matrix() const noexcept {
         return world_matrix_;
@@ -42,4 +45,8 @@ struct scene_object{
         object_id id_ = invalid_object_id;
         object_id parent_id_ = invalid_object_id;
         math3d::mat4 world_matrix_ = math3d::mat4::identity();
-};
+        
+        transform local_transform_{};
+        math3d::mat4 local_matrix_ = math3d::mat4::identity();
+        bool local_dirty_ = true;
+    };

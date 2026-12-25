@@ -59,11 +59,11 @@ int main() {
     CHECK(world.set_parent(c, b));
 
     // D 是另一棵树的根节点
-    world.find(a)->local_transform.position = {10, 0, 0};
-    world.find(b)->local_transform.position = {2, 0, 0};
-    world.find(c)->local_transform.position = {1, 0, 0};
+    CHECK(world.set_position(a, {10, 0, 0}));
+    CHECK(world.set_position(b, {2, 0, 0}));
+    CHECK(world.set_position(c, {1, 0, 0}));
 
-    world.find(d)->local_transform.position = {-5, 0, 0};
+    CHECK(world.set_position(d, {-5, 0, 0}));
 
     // 测试二：多层平移
     CHECK(world.update_world_transforms());
@@ -74,8 +74,11 @@ int main() {
     CHECK(check_position(world, d, -5, 0, 0));
 
     // 测试三：父节点旋转
-    world.find(a)->local_transform.rotation.z =
-        math3d::radians(90.0f);
+    CHECK(world.set_rotation(a, {
+        0.0f,
+        0.0f,
+        math3d::radians(90.0f)
+    }));
 
     CHECK(world.update_world_transforms());
 
@@ -84,7 +87,7 @@ int main() {
     CHECK(check_position(world, c, 10, 3, 0));
 
     // 测试四：父节点缩放
-    world.find(a)->local_transform.scale = {2, 2, 2};
+    CHECK(world.set_scale(a, {2, 2, 2}));
 
     CHECK(world.update_world_transforms());
 

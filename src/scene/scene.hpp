@@ -8,6 +8,13 @@
 #include <vector>
 #include <unordered_map>
 
+struct transform_update_stats{
+    bool hierarchy_rebuilt = false;
+    std::size_t visited_nodes = 0;
+    std::size_t local_recomputed = 0;
+    std::size_t world_recomputed = 0;
+};
+
 class scene{
     public:
         object_id add_solid(
@@ -19,7 +26,7 @@ class scene{
 
             object.id_ = next_id_++;
             object.name = std::move(name);
-            object.local_transform = local_transform;
+            object.local_transform_ = local_transform;
             object.solid = solid;
 
             const object_id id = object.id_;
@@ -33,7 +40,7 @@ class scene{
                 objects_.pop_back();
                 throw;
             }
-
+            mark_hierarchy_dirty();
             return id;
         }
 
@@ -68,6 +75,7 @@ class scene{
 
             if(parent_id == invalid_object_id){
                 child->parent_id_ = invalid_object_id;
+                mark_hierarchy_dirty();
                 return true;
             }
 
@@ -79,51 +87,92 @@ class scene{
                 return false;
             }
             child->parent_id_ = parent_id;
+            mark_hierarchy_dirty();
             return true;
         }
 
         bool clear_parent(object_id child_id){
             return set_parent(child_id,invalid_object_id);
         }
+
         bool update_world_transforms(){
+            last_update_stats_ = {};
+
+            if(!transforms_dirty_ && !hierarchy_dirty_){
+                return true;
+            }
+
             const std::size_t n = objects_.size();
             const std::size_t invalid_index = n;
-            
-            std::vector<std::size_t> first_child;
-            std::vector<std::size_t> next_sibling;
-            std::vector<std::size_t> stack;
 
-            if(!build_hierarchy(
-                first_child,
-                next_sibling,
-                stack
-            )){
+            const bool force_world_update = hierarchy_dirty_;
+
+            if(hierarchy_dirty_){
+                if(!rebuild_hierarchy()){
+                    return false;
+                }
+
+                last_update_stats_.hierarchy_rebuilt = true;
+            }
+
+            traversal_stack_.clear();
+
+            for(std::size_t root : roots_){
+                traversal_stack_.push_back({
+                    root,
+                    invalid_index,
+                    force_world_update
+                });
+            }
+
+            while(!traversal_stack_.empty()){
+                const traversal_entry entry = traversal_stack_.back();
+                traversal_stack_.pop_back();
+
+                const std::size_t u = entry.index;
+                scene_object& object = objects_[u];
+
+                last_update_stats_.visited_nodes++;
+
+                const bool world_dirty = object.local_dirty_ || entry.parent_dirty;
+
+                if(object.local_dirty_){
+                    object.local_matrix_ = object.local_transform_.local_matrix();
+                    object.local_dirty_ = false;
+                    last_update_stats_.local_recomputed++;
+                }
+
+                if(world_dirty){
+                    if(entry.parent_index == invalid_index){
+                        object.world_matrix_ = object.local_matrix_;
+                    }                
+                    else{
+                        const auto& parent_world = objects_[entry.parent_index].world_matrix_;
+                        object.world_matrix_ = parent_world * object.local_matrix_;
+                    }
+                    last_update_stats_.world_recomputed++;
+                }
+
+                for(std::size_t v = first_child_[u];v != invalid_index;v = next_sibling_[v]){
+                    traversal_stack_.push_back({
+                        v,
+                        u,
+                        world_dirty
+                    });
+                }
+            }
+
+            if(last_update_stats_.visited_nodes != n){
+                mark_hierarchy_dirty();
                 return false;
             }
 
-            for(std::size_t root : stack){
-                scene_object& object = objects_[root];
-                object.world_matrix_ = object.local_transform.local_matrix();
-            }
+            hierarchy_dirty_ = false;
+            transforms_dirty_ = false;
 
-            std::size_t visited = 0;
-            while(!stack.empty()){
-                const std::size_t u = stack.back();
-                stack.pop_back();
-                visited++;
-
-                const math3d::mat4& parent_world = objects_[u].world_matrix_;
-
-                for(std::size_t v = first_child[u];v != invalid_index;v = next_sibling[v]){
-                    scene_object& child = objects_[v];
-
-                    child.world_matrix_ = parent_world * child.local_transform.local_matrix();
-
-                    stack.push_back(v);
-                }
-            }
-            return visited == n;
+            return true;
         }
+
         bool remove(object_id id){
             const auto it = id_to_index_.find(id);
 
@@ -148,7 +197,11 @@ class scene{
             objects_.pop_back();
             id_to_index_.erase(it);
 
+            mark_hierarchy_dirty();
             return true;
+        }
+        const transform_update_stats& last_update_stats() const noexcept {
+            return last_update_stats_;
         }
         const std::vector<scene_object>& objects() const {
             return objects_;
@@ -159,11 +212,108 @@ class scene{
         bool empty() const {
             return objects_.empty();
         }
+        bool set_local_transform(
+            object_id id,
+            const transform& value
+        ){
+            scene_object* object = find(id);
 
+            if(object == nullptr){
+                return false;
+            }
+
+            if(same_transform(object->local_transform_,value)){
+                return true;
+            }
+            object->local_transform_ = value;
+
+            mark_transform_dirty(*object);
+
+            return true;
+        }
+
+        bool set_position(
+            object_id id,
+            const math3d::vec3& position
+        ){
+            scene_object* object = find(id);
+
+            if(object == nullptr){
+                return false;
+            }
+            if(same_vec3(
+                object->local_transform_.position,
+                position
+            )){
+                return true;
+            }
+
+            object->local_transform_.position = position;
+            mark_transform_dirty(*object);
+            return true;
+        }
+
+        bool set_rotation(
+            object_id id,
+            const math3d::vec3& rotation
+        ){
+            scene_object* object = find(id);
+
+            if(object == nullptr){
+                return false;
+            }
+            if(same_vec3(
+                object->local_transform_.rotation,
+                rotation
+            )){
+                return true;
+            }
+
+            object->local_transform_.rotation = rotation;
+            mark_transform_dirty(*object);
+            return true;
+        }
+
+        bool set_scale(
+            object_id id,
+            const math3d::vec3& scale
+        ){
+            scene_object* object = find(id);
+
+            if(object == nullptr){
+                return false;
+            }
+            if(same_vec3(
+                object->local_transform_.scale,
+                scale
+            )){
+                return true;
+            }
+
+            object->local_transform_.scale = scale;
+            mark_transform_dirty(*object);
+            return true;
+        }
     private:
         std::vector<scene_object> objects_;
         std::unordered_map<object_id,std::size_t> id_to_index_;
         object_id next_id_ = 1;
+
+        std::vector<std::size_t> first_child_;
+        std::vector<std::size_t> next_sibling_;
+        std::vector<std::size_t> roots_;
+
+        struct traversal_entry{
+            std::size_t index;
+            std::size_t parent_index;
+            bool parent_dirty;
+        };
+
+        std::vector<traversal_entry> traversal_stack_;
+        bool hierarchy_dirty_ = true;
+        bool transforms_dirty_ = true;
+        transform_update_stats last_update_stats_{};
+
 
         bool would_create_cycle(
             object_id child_id,
@@ -184,24 +334,23 @@ class scene{
             }
             return false;
         }
-        bool build_hierarchy(
-            std::vector<std::size_t>& first_child,
-            std::vector<std::size_t>& next_sibling,
-            std::vector<std::size_t>& roots
-        ) const {
+        bool rebuild_hierarchy() {
             const std::size_t n = objects_.size();
             const std::size_t invalid_index = n;
-            first_child.assign(n,invalid_index);
-            next_sibling.assign(n,invalid_index);
-            
-            roots.clear();
-            roots.reserve(n);
+
+            first_child_.assign(n,invalid_index);
+            next_sibling_.assign(n,invalid_index);
+
+            roots_.clear();
+            roots_.reserve(n);
+
+            traversal_stack_.reserve(n);
 
             for(std::size_t i = 0;i < n;i++){
                 const scene_object& object = objects_[i];
 
                 if(object.is_root()){
-                    roots.push_back(i);
+                    roots_.push_back(i);
                     continue;
                 }
 
@@ -213,9 +362,32 @@ class scene{
 
                 const std::size_t parent = it->second;
 
-                next_sibling[i] = first_child[parent];
-                first_child[parent] = i;
+                next_sibling_[i] = first_child_[parent];
+                first_child_[parent] = i;
             }
+
             return true;
+        }
+        void mark_hierarchy_dirty() noexcept {
+            hierarchy_dirty_ = true;
+            transforms_dirty_ = true;
+        }
+        void mark_transform_dirty(scene_object& object) noexcept {
+            object.local_dirty_ = true;
+            transforms_dirty_ = true;
+        }
+        static bool same_vec3(
+            const math3d::vec3& a,
+            const math3d::vec3& b
+        ) noexcept {
+            return a.x == b.x && a.y == b.y && a.z == b.z;
+        }
+        static bool same_transform(
+            const transform& a,
+            const transform& b
+        ) noexcept {
+            return same_vec3(a.position,b.position)
+                && same_vec3(a.rotation,b.rotation)
+                && same_vec3(a.scale,b.scale);
         }
 };
