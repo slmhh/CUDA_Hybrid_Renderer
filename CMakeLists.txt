@@ -81,6 +81,7 @@ if(BUILD_TESTING)
         test_scene_objects.cpp
         test_transform.cpp
         test_scene_hierarchy.cpp
+        test_world_transform.cpp
         test_material.cu
         test_aabb.cu
         test_bvh.cu

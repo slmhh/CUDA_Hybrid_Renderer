@@ -28,7 +28,18 @@ struct scene_object{
     bool is_root() const noexcept {
         return parent_id_ == invalid_object_id;
     }
+    const math3d::mat4& world_matrix() const noexcept {
+        return world_matrix_;
+    }
+    math3d::vec3 world_position() const noexcept {
+        return math3d::vec3(
+            world_matrix_.at(0,3),
+            world_matrix_.at(1,3),
+            world_matrix_.at(2,3)
+        );
+    }
     private:
         object_id id_ = invalid_object_id;
         object_id parent_id_ = invalid_object_id;
+        math3d::mat4 world_matrix_ = math3d::mat4::identity();
 };

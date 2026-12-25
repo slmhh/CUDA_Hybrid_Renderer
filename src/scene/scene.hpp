@@ -85,6 +85,45 @@ class scene{
         bool clear_parent(object_id child_id){
             return set_parent(child_id,invalid_object_id);
         }
+        bool update_world_transforms(){
+            const std::size_t n = objects_.size();
+            const std::size_t invalid_index = n;
+            
+            std::vector<std::size_t> first_child;
+            std::vector<std::size_t> next_sibling;
+            std::vector<std::size_t> stack;
+
+            if(!build_hierarchy(
+                first_child,
+                next_sibling,
+                stack
+            )){
+                return false;
+            }
+
+            for(std::size_t root : stack){
+                scene_object& object = objects_[root];
+                object.world_matrix_ = object.local_transform.local_matrix();
+            }
+
+            std::size_t visited = 0;
+            while(!stack.empty()){
+                const std::size_t u = stack.back();
+                stack.pop_back();
+                visited++;
+
+                const math3d::mat4& parent_world = objects_[u].world_matrix_;
+
+                for(std::size_t v = first_child[u];v != invalid_index;v = next_sibling[v]){
+                    scene_object& child = objects_[v];
+
+                    child.world_matrix_ = parent_world * child.local_transform.local_matrix();
+
+                    stack.push_back(v);
+                }
+            }
+            return visited == n;
+        }
         bool remove(object_id id){
             const auto it = id_to_index_.find(id);
 
@@ -144,5 +183,39 @@ class scene{
                 current = object->parent_id_;
             }
             return false;
+        }
+        bool build_hierarchy(
+            std::vector<std::size_t>& first_child,
+            std::vector<std::size_t>& next_sibling,
+            std::vector<std::size_t>& roots
+        ) const {
+            const std::size_t n = objects_.size();
+            const std::size_t invalid_index = n;
+            first_child.assign(n,invalid_index);
+            next_sibling.assign(n,invalid_index);
+            
+            roots.clear();
+            roots.reserve(n);
+
+            for(std::size_t i = 0;i < n;i++){
+                const scene_object& object = objects_[i];
+
+                if(object.is_root()){
+                    roots.push_back(i);
+                    continue;
+                }
+
+                const auto it = id_to_index_.find(object.parent_id_);
+
+                if(it == id_to_index_.end()){
+                    return false;
+                }
+
+                const std::size_t parent = it->second;
+
+                next_sibling[i] = first_child[parent];
+                first_child[parent] = i;
+            }
+            return true;
         }
 };
