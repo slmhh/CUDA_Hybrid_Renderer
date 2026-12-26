@@ -62,6 +62,8 @@
         "typeinfo": "cpp",
         "variant": "cpp",
         "cinttypes": "cpp",
-        "codecvt": "cpp"
+        "codecvt": "cpp",
+        "*.vert": "glsl",
+        "*.frag": "glsl"
     }
 }

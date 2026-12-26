@@ -80,6 +80,186 @@ namespace math3d {
             : x(v.x), y(v.y), z(v.z), w(w_) {}
     };
 
+    struct mat3{
+        float m[3][3] = {};
+
+        static mat3 identity() {
+            mat3 result;
+
+            result.m[0][0] = 1.0f;
+            result.m[1][1] = 1.0f;
+            result.m[2][2] = 1.0f;
+
+            return result;
+        }
+
+        float& at(int row, int col) {
+            return m[col][row];
+        }
+
+        float at(int row, int col) const {
+            return m[col][row];
+        }
+
+        vec3 column(int col) const {
+            return vec3(
+                m[col][0],
+                m[col][1],
+                m[col][2]
+            );
+        }
+
+        void set_column(int col, const vec3& v) {
+            m[col][0] = v.x;
+            m[col][1] = v.y;
+            m[col][2] = v.z;
+        }
+    };
+
+    inline vec3 operator*(const mat3& m, const vec3& v) {
+        return
+            m.column(0) * v.x +
+            m.column(1) * v.y +
+            m.column(2) * v.z;
+    }
+
+    inline mat3 operator*(const mat3& a, const mat3& b) {
+        mat3 result;
+        for(int col = 0;col < 3;col++){
+            result.set_column(
+                col,
+                a * b.column(col)
+            );
+        }
+        return result;
+    }
+    inline mat3 transpose(const mat3& m) {
+        mat3 result;
+        for(int row = 0;row < 3;row++){
+            for(int col = 0;col < 3;col++){
+                result.at(row,col) = m.at(col,row);
+            }
+        }
+
+        return result;
+    }
+
+    // 三阶矩阵的行列式 det(A) = a · (b × c)
+    inline float determinant(const mat3& m) {
+        const vec3 a = m.column(0);
+        const vec3 b = m.column(1);
+        const vec3 c = m.column(2);
+
+        return dot(a, cross(b, c));
+    }
+
+    inline float matrix_one_norm(const mat3& m) {
+        float result = 0.0f;
+        for(int col = 0;col < 3;col++){
+            const vec3 v = m.column(col);
+            const float sum =
+                std::fabs(v.x) +
+                std::fabs(v.y) +
+                std::fabs(v.z);
+            result = std::max(result, sum);
+        }
+        return result;
+    }
+
+    inline bool inverse_transpose(const mat3& m,mat3& result) {
+        float max_abs = 0.0f;
+        for(int row = 0;row < 3;row++){
+            for(int col = 0;col < 3;col++){
+                const float value = m.at(row, col);
+                if(!std::isfinite(value)){
+                    return false;
+                }
+
+                max_abs = std::max(max_abs,std::fabs(value));
+            }
+        }
+
+        if(max_abs == 0.0f){
+            return false;
+        }
+
+        mat3 normalized;
+
+        for(int row = 0;row < 3;row++){
+            for(int col = 0;col < 3;col++){
+                normalized.at(row,col) = m.at(row, col) / max_abs;
+            }
+        }
+
+        const vec3 a = normalized.column(0);
+        const vec3 b = normalized.column(1);
+        const vec3 c = normalized.column(2);
+
+        const vec3 bc = cross(b,c);
+        const vec3 ca = cross(c,a);
+        const vec3 ab = cross(a,b);
+
+        const float det = dot(a,bc);
+
+        if(det == 0.0f){
+            return false;
+        }
+
+        mat3 cofactor;
+
+        cofactor.set_column(0,bc);
+        cofactor.set_column(1,ca);
+        cofactor.set_column(2,ab);
+
+        // B 的逆矩阵等于 adj(B) / det(B)
+        const float norm_product =
+            matrix_one_norm(normalized) *
+            matrix_one_norm(transpose(cofactor));
+
+        // 对过于病态的矩阵拒绝求逆
+        constexpr float tolerance =
+            32.0f * std::numeric_limits<float>::epsilon();
+
+        if(std::fabs(det) <= tolerance * norm_product){
+            return false;
+        }
+
+        // 恢复原始矩阵的尺度
+        // M^(-T) = B^(-T) / max_abs
+        const float factor = (1.0f / det) / max_abs;
+
+        if(!std::isfinite(factor)){
+            return false;
+        }
+
+        mat3 candidate;
+
+        candidate.set_column(0,bc * factor);
+        candidate.set_column(1,ca * factor);
+        candidate.set_column(2,ab * factor);
+
+        // 防止最终结果发生浮点溢出
+        for(int row = 0;row < 3;row++){
+            for(int col = 0;col < 3;col++){
+                if(!std::isfinite(candidate.at(row,col))){
+                    return false;
+                }
+            }
+        }
+        result = candidate;
+
+        return true;
+    }
+
+    inline bool inverse(const mat3& m,mat3& result){
+        mat3 inverse_transposed;
+        if(!inverse_transpose(m,inverse_transposed)){
+            return false;
+        }
+        result = transpose(inverse_transposed);
+        return true;
+    }
+
     struct mat4 {
         // 列主序：m[col][row]，与 OpenGL 的默认矩阵布局一致。
         float m[4][4] = {};
@@ -132,6 +312,24 @@ namespace math3d {
 
             m.m[0][3] * v.x + m.m[1][3] * v.y +
                 m.m[2][3] * v.z + m.m[3][3] * v.w
+        );
+    }
+
+    // 提取四阶仿射变换矩阵左上角的 3×3 部分
+    inline mat3 linear_part(const mat4& m){
+        mat3 result;
+        for(int row = 0;row < 3;row++){
+            for(int col = 0;col < 3;col++){
+                result.at(row,col) = m.at(row,col);
+            }
+        }
+        return result;
+    }
+
+    inline bool normal_matrix(const mat4& model,mat3& result){
+        return inverse_transpose(
+            linear_part(model),
+            result
         );
     }
 
