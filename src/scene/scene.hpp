@@ -9,10 +9,12 @@
 #include <unordered_map>
 
 struct transform_update_stats{
-    bool hierarchy_rebuilt = false;
-    std::size_t visited_nodes = 0;
-    std::size_t local_recomputed = 0;
-    std::size_t world_recomputed = 0;
+    bool hierarchy_rebuilt = false;     // 本次是否重新构建场景树
+    std::size_t visited_nodes = 0;      // 实际遍历的节点数量
+    std::size_t local_recomputed = 0;   // 局部矩阵重新计算次数
+    std::size_t world_recomputed = 0;   // 世界矩阵重新计算次数
+    std::size_t normal_recomputed = 0;  // 法线矩阵计算尝试次数
+    std::size_t normal_failed = 0;      // 本次计算失败的法线矩阵数量
 };
 
 class scene{
@@ -151,6 +153,7 @@ class scene{
                         object.world_matrix_ = parent_world * object.local_matrix_;
                     }
                     last_update_stats_.world_recomputed++;
+                    update_normal_matrix(object);
                 }
 
                 for(std::size_t v = first_child_[u];v != invalid_index;v = next_sibling_[v]){
@@ -389,5 +392,19 @@ class scene{
             return same_vec3(a.position,b.position)
                 && same_vec3(a.rotation,b.rotation)
                 && same_vec3(a.scale,b.scale);
+        }
+        void update_normal_matrix(scene_object& object) {
+            last_update_stats_.normal_recomputed++;
+            math3d::mat3 normal;
+            // N = transpose(inverse(A))
+            // A 为世界矩阵的 3×3 线性部分
+            if(math3d::normal_matrix(object.world_matrix_,normal)){
+                object.normal_matrix_ = normal;
+            }
+            else{
+                // 清空旧缓存，避免继续使用错误的法线矩阵
+                object.normal_matrix_.reset();
+                last_update_stats_.normal_failed++;
+            }
         }
 };

@@ -71,10 +71,12 @@ public:
 
         // ================= 模型变换 =================
 
-        transform_mesh(world_mesh, model);
+        if(!transform_mesh(world_mesh,model)){
+            error_message = "Model transform is singular or ill-conditioned.";
+            return false;
+        }
 
         // ================= 添加地面和球体 =================
-
         for (const solid_object& object : objects_) {
 
             const auto& pos = object.position;

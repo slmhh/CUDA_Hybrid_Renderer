@@ -84,10 +84,12 @@ if(BUILD_TESTING)
         test_world_transform.cpp
         test_transform_dirty.cpp
         test_normal_matrix.cpp
+        test_normal_cache.cpp
         test_material.cu
         test_aabb.cu
         test_bvh.cu
         test_path_lighting.cu
+        test_mesh_transform.cu
     )
     set(integration_sources test_window.cpp test_scene.cu test_loader.cu
                             test_resources.cu test_integrator.cu test_odr.cu)

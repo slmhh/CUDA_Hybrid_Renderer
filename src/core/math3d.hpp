@@ -2,6 +2,8 @@
 #define CORE_MATH3D_HPP
 
 #include <cmath>
+#include <algorithm>
+#include <limits>
 
 namespace math3d {
     struct vec3 {

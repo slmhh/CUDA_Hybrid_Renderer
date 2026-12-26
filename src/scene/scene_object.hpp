@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <optional>
 
 #include "solid_object.hpp"
 #include "transform.hpp"
@@ -34,6 +35,12 @@ struct scene_object{
     const math3d::mat4& world_matrix() const noexcept {
         return world_matrix_;
     }
+    const std::optional<math3d::mat3>& normal_matrix() const noexcept {
+        return normal_matrix_;
+    }
+    bool has_valid_normal_matrix() const noexcept {
+        return normal_matrix_.has_value();
+    }
     math3d::vec3 world_position() const noexcept {
         return math3d::vec3(
             world_matrix_.at(0,3),
@@ -45,6 +52,7 @@ struct scene_object{
         object_id id_ = invalid_object_id;
         object_id parent_id_ = invalid_object_id;
         math3d::mat4 world_matrix_ = math3d::mat4::identity();
+        std::optional<math3d::mat3> normal_matrix_;
         
         transform local_transform_{};
         math3d::mat4 local_matrix_ = math3d::mat4::identity();
