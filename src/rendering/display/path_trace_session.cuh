@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../path_tracer/path_trace_cache.hpp"
+#include "../path_tracer/preview_camera.cuh"
 #include "host_image_presenter.cuh"
 #include "../path_tracer/renderer.cuh"
 #include "../../scene/trace_scene.cuh"
@@ -34,7 +35,7 @@ public:
     }
 
     // 返回失败时由应用层恢复 Benchmark 设置并切换回光栅化
-    bool update(const trace_request& request, const world_sphere_light& light,
+    bool update(const trace_request& request,
                 path_trace_profile* profile,std::string& error){
         error.clear();
         const auto action = cache_.decide(request,profile != nullptr);
@@ -43,17 +44,17 @@ public:
         }
         cache_.invalidate_image();
         if(action == trace_action::rebuild){
-            if(!scene_.rebuild(light,error)){
+            if(!scene_.rebuild(request.frame.light,error)){
                 cache_.invalidate_scene();
                 error = "Scene rebuild: " + error;
                 return false;
             }
-            cache_.scene_uploaded(request.scene_revision);
+            cache_.scene_uploaded(request.frame.scene_revision);
 
             std::printf(
                 "CUDA scene revision uploaded: %llu\n",
                 static_cast<unsigned long long>(
-                    request.scene_revision
+                    request.frame.scene_revision
                 )
             );
         }
@@ -74,26 +75,11 @@ private:
     // 保持窗口宽高比和原有分辨率上限
     bool render(const trace_request& request,path_trace_profile* profile,std::string& error){
         const auto& settings = request.settings;
-        if(request.width <= 0 || request.height <= 0 || !(settings.resolution_scale > 0.0f)){
-            error = "Invalid CUDA preview dimensions.";
+        camera cam;
+        if(!make_preview_camera(request.frame.camera,settings,cam)){
+            error = "Invalid CUDA preview camera or settings.";
             return false;
         }
-        const float scale = std::min({settings.resolution_scale,
-                                      1920.0f / request.width,1080.0f / request.height});
-        const auto& eye = request.eye;
-        const auto& target = request.target;
-        camera cam;
-        cam.aspect_ratio = static_cast<float>(request.width) / request.height;
-        cam.image_width = std::max(1,static_cast<int>(request.width * scale));
-        cam.vfov = request.fov_degrees;
-        cam.lookfrom = point3(eye.x,eye.y,eye.z);
-        cam.lookat = point3(target.x,target.y,target.z);
-        cam.vup = vec3(0,1,0);
-        cam.focus_dist = math3d::length(eye - target);
-        cam.defocus_angle = 0.0f;
-        cam.samples_per_pixel = settings.spp;
-        cam.max_depth = settings.max_depth;
-        cam.initialize();
 
         using clock = std::chrono::steady_clock;
         const auto start = profile ? clock::now() : clock::time_point{};
@@ -113,7 +99,7 @@ private:
         if(!profile){
             std::printf("CUDA rendered: %d x %d,%d spp,depth %d,scale %.0f%%\n",
                         cam.image_width,cam.image_height,settings.spp,
-                        settings.max_depth,scale * 100.0f);
+                        settings.max_depth,100.0 * cam.image_width / request.frame.camera.width);
         }
         return true;
     }

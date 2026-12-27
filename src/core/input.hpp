@@ -21,6 +21,8 @@ enum class key_code : size_t {
     P,
     B,
     TAB,
+    Z,
+    X,
     H,
     LEFT_BRACKET,
     RIGHT_BRACKET,

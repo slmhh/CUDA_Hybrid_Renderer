@@ -2,6 +2,7 @@
 #define CAMERA_CUH
 
 #include "../../geometry/ray.cuh"
+#include "../../geometry/interval.cuh"
 #include "../../gpu/cuda/useful.cuh"
 #include "../../gpu/cuda/random.cuh"
 
@@ -36,9 +37,12 @@ struct camera{
         max_depth(_max_depth),
         vfov(_vfov){};
 
-    void initialize(){
+    interval primary_interval{eps,infinity};
+
+    // 离线调用沿用从宽度推导高度的方式，实时预览单独指定采样网格高度。
+    void initialize(int preview_height = 0){
         // 通过宽度和长宽比计算图片高度，并保证高度至少为1
-        image_height = static_cast<int>(image_width / aspect_ratio);
+        image_height = preview_height > 0 ? preview_height : static_cast<int>(image_width / aspect_ratio);
         image_height = (image_height < 1) ? 1 : image_height;
         camera_center = lookfrom;
         // 确定视口尺寸 
@@ -49,7 +53,9 @@ struct camera{
         // 相机参数初始化
         // float viewport_height = 2 * h * focal_length;
         float viewport_height = 2 * h * focus_dist;
-        float viewport_width = viewport_height * (static_cast<float>(image_width) / image_height);
+        // 预览纹理最终铺满整个窗口，视锥宽高比必须取自窗口，不能受采样取整影响。
+        const float film_aspect = preview_height > 0 ? aspect_ratio : static_cast<float>(image_width) / image_height;
+        float viewport_width = viewport_height * film_aspect;
         // 计算相机坐标系u,v,w 单位基向量
         w = unit_vector(lookfrom - lookat);
         u = unit_vector(cross(vup,w));

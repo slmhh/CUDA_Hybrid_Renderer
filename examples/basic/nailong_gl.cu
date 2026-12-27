@@ -5,7 +5,6 @@
 // 输入、数学库、相机
 #include "../../src/core/input.hpp"
 #include "../../src/core/math3d.hpp"
-#include "../../src/core/orbit_camera.hpp"
 #include "../../src/core/frame_stats.hpp"
 #include "../../src/scene/scene.hpp"
 #include "../../src/editor/object_controls.hpp"
@@ -29,7 +28,9 @@
 // 窗口标题区分显示帧率和 CUDA 实际分辨率。
 static void update_title(GLFWwindow* window, const app_state& state, const frame_stats& stats,
                          const raster_stats& draw_stats, const gl_image_texture& cuda_image,
-                         int current_fb_width, int current_fb_height, const scene_object* selected) {
+                         const camera_frame& camera_view, const scene_object* selected) {
+    const int current_fb_width = camera_view.width;
+    const int current_fb_height = camera_view.height;
     char title[512] = {};
 
     // CUDA 模式显示路径追踪参数
@@ -108,7 +109,9 @@ static void update_title(GLFWwindow* window, const app_state& state, const frame
                       selected->world_position().y);
         caption += info;
     }
-    caption += " | ";
+    char lens_info[48];
+    std::snprintf(lens_info, sizeof(lens_info), " | FOV %.1f deg | ", camera_view.lens.fov_degrees);
+    caption += lens_info;
     caption += title;
     glfwSetWindowTitle(window, caption.c_str());
 }
@@ -319,6 +322,17 @@ static void create_basic_objects(
     }
 }
 
+// 示例布局只在构建场景时使用。运行时相机、灯和对象全部由 Scene 管理。
+struct demo_settings {
+    scene_settings view{};
+    float ground_y = -1.05f;
+    float model_height = 1.8f;
+    float model_yaw_degrees = 34.0f;
+    math3d::vec3 light_position{0,3,0};
+    light_properties light{};
+    const char* obj_path = "../../assets/models/nailong/big_nailong.obj";
+};
+
 int main(int argc, char** argv) {
     const bool benchmark = argc == 2 && std::string(argv[1]) == "--benchmark";
     const bool smoke = argc == 2 && std::string(argv[1]) == "--smoke";
@@ -337,22 +351,9 @@ int main(int argc, char** argv) {
     GLFWwindow* window = context.get();
     app_input.attach(window);
 
-    // ================= 光照参数 =================
-
-    // 环境光，用于近似间接光照
-    const math3d::vec3 ambient_color(
-        0.25f,
-        0.25f,
-        0.25f
-    );
-
-    // 与 CUDA 离线路径追踪使用相同的初始相机参数
-    const orbit_camera initial_camera(
-        math3d::vec3(4.0f, 3.0f, 6.0f),
-        math3d::vec3(0.0f, -0.25f, 0.0f)
-    );
-
-    app_state state(initial_camera);
+    const demo_settings demo{};
+    scene world(demo.view);
+    app_state state;
     // 自动测量与交互按 B 共用状态机。隐藏窗口仍需可用的 GL 上下文。
     std::ofstream samples;
     if (benchmark) {
@@ -363,22 +364,6 @@ int main(int argc, char** argv) {
     }
     glfwSwapInterval(state.vsync_enabled ? 1 : 0);
 
-    // 两个渲染后端共享垂直视场角
-    constexpr float fov_degrees = 38.0f;
-
-    // OpenGL 透视矩阵使用弧度
-    const float fov_y = math3d::radians(fov_degrees);
-
-    // ================= 模型资源路径 =================
-
-    const std::string model_directory =
-        "../../assets/models/nailong/";
-
-    const std::string obj_path =
-        model_directory + "big_nailong.obj";
-
-    // ================= 加载模型数据 =================
-
     mesh_library resources;
 
     // 两个渲染后端共享的 CPU 模型数据
@@ -386,12 +371,12 @@ int main(int argc, char** argv) {
     obj_mesh_data converted;
 
     // 场景地面高度
-    constexpr float ground_y = -1.05f;
+    const float ground_y = demo.ground_y;
     if (!load_gl_obj(
-        obj_path,
-        1.8f,
+        demo.obj_path,
+        demo.model_height,
         0.0f, // 脚底作为局部原点，地面高度只在场景变换中应用一次。
-        34.0f,
+        demo.model_yaw_degrees,
         source,
         converted
     )) {
@@ -404,8 +389,7 @@ int main(int argc, char** argv) {
     if (!nailong_mesh_id) return 1;
     raster_renderer raster;
     post_process_pass post;
-    if (!raster.initialize(shader_dir, ambient_color,
-                           resources.materials()) ||
+    if (!raster.initialize(shader_dir, resources.materials()) ||
         !post.initialize(shader_dir)) {
         std::fprintf(stderr, "Failed to initialize rendering passes.\n");
         return 1;
@@ -424,7 +408,6 @@ int main(int argc, char** argv) {
     }
     int exit_code = 0;
 
-    scene world;
 
     // 添加地面与三个球体
     create_basic_objects(world, ground_y);
@@ -444,8 +427,8 @@ int main(int argc, char** argv) {
 
     // 保留原 CUDA 场景的白色球灯参数，两个后端从同一个对象取值。
     transform lamp;
-    lamp.position = {0.0f, 3.0f, 0.0f};
-    const auto lamp_id = world.add_light("Main Light", light_properties{}, lamp);
+    lamp.position = demo.light_position;
+    const auto lamp_id = world.add_light("Main Light", demo.light, lamp);
     if (!lamp_id) return 1;
 
     object_controls editor(world, nailong_id);
@@ -511,7 +494,7 @@ int main(int argc, char** argv) {
 
         const auto old_mode = state.mode;
         const bool old_vsync = state.vsync_enabled;
-        const auto action = state.update(frame, dt, fov_y, window_height, width, height);
+        const auto action = state.update(frame, dt, world.active_camera(), window_height, width, height);
         if (action == frame_action::quit) {
             glfwSwapInterval(state.vsync_enabled ? 1 : 0);
             break;
@@ -545,31 +528,15 @@ int main(int argc, char** argv) {
                 frame.was_key_pressed(key_code::R) || frame.was_key_pressed(key_code::LEFT_BRACKET) ||
                 frame.was_key_pressed(key_code::RIGHT_BRACKET);
         }
-        // 更新当前场景的变换
-        // 场景静止时通过 Dirty Flag 直接返回
-        if (!world.update_world_transforms()) {
-
-            std::fprintf(
-                stderr,
-                "Scene transform update failed.\n"
-            );
-
-            return 1;
-        }
-        const auto& cam = state.cam;
-        world_sphere_light light;
-        if (!world.world_light(light)) {
-            std::fprintf(stderr, "Invalid sphere light. Check uniform scaling and finite parameters.\n");
+        scene_frame snapshot{};
+        if (!world.prepare_frame(width, height, snapshot)) {
+            std::fprintf(stderr, "Invalid camera, scene hierarchy or sphere light transform.\n");
             return 1;
         }
         raster_stats draw_stats{};
         path_trace_profile profile{};
         if (!use_cuda) {
-            // 仅光栅化需要 View 和 Projection，路径追踪直接使用世界空间相机。
-            const float aspect = static_cast<float>(width) / height;
-            const auto projection = math3d::perspective(fov_y, aspect, 0.1f, 100.0f);
-            const raster_frame frame_data{width, height, cam.view_matrix(), projection,
-                                          cam.position(), state.debug_mode, light};
+            const raster_frame frame_data{snapshot, state.debug_mode};
             if (!raster.draw(frame_data, world.objects(), draw_stats)) {
                 std::fprintf(stderr, "Raster render failed at %d x %d.\n", width, height);
                 exit_code = 1;
@@ -577,18 +544,10 @@ int main(int argc, char** argv) {
             }
         }
         else {
-            const trace_request request{
-                cam.position(),
-                cam.target(),
-                fov_degrees,
-                width,
-                height,
-                state.cuda_settings,
-                world.revision()
-            };
+            const trace_request request{snapshot, state.cuda_settings};
             std::string error;
             auto* timing = action == frame_action::profile ? &profile : nullptr;
-            if (!tracer.update(request, light, timing, error)) {
+            if (!tracer.update(request, timing, error)) {
                 std::fprintf(stderr, "CUDA rendering failed: %s\n", error.c_str());
                 if (benchmark || smoke) return 1;
                 state.cuda_failed();
@@ -657,7 +616,7 @@ int main(int argc, char** argv) {
                           state.vsync_enabled);
         }
         if (stats.update(glfwGetTime()) || refresh_title) {
-            update_title(window, state, stats, draw_stats, cuda_image, width, height,
+            update_title(window, state, stats, draw_stats, cuda_image, snapshot.camera,
                          editor.selected().selected_object(world));
             refresh_title = false;
         }

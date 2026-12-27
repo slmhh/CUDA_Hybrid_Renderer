@@ -61,7 +61,8 @@ __device__ inline color trace_path(
     const hittable_list& world,
     const sphere_light& area_light,
     int depth,
-    curandState* state
+    curandState* state,
+    interval primary_interval = interval(eps,infinity)
 ){
     ray r = r_in;
     color throughput(1.0f, 1.0f, 1.0f); // 到达当前顶点前，沿途散射权重的乘积
@@ -74,7 +75,8 @@ __device__ inline color trace_path(
 
     for(int d = 0;d < depth;d++){
         hit_record rec;
-        if(!hit(world,r,interval(eps,infinity),rec)){
+        // 相机裁剪只限制主射线。反弹射线仍可命中视锥外的几何。
+        if(!hit(world,r,d == 0 ? primary_interval : interval(eps,infinity),rec)){
             vec3 unit_direction = unit_vector(r.direction);
             float a = 0.5f * (unit_direction.y + 1.0f);
             color sky = (1.0f - a) * color(1.0f, 1.0f, 1.0f) + a * color(0.5f, 0.7f, 1.0f);

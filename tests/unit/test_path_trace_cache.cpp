@@ -3,7 +3,8 @@
 
 int main() {
     using action = trace_action;
-    trace_request q{{4, 3, 6}, {0, -0.25f, 0}, 38, 1280, 720, {}};
+    trace_request q{};
+    q.frame.camera = scene_camera(scene_settings{}).snapshot(1280,720);
     path_trace_cache cache;
     int failed = 0;
     auto check = [&](const char* name, action actual, action expected) {
@@ -15,7 +16,7 @@ int main() {
 
     check("cold start", cache.decide(q), action::rebuild);
     check("retry scene", cache.decide(q), action::rebuild);
-    cache.scene_uploaded(q.scene_revision);
+    cache.scene_uploaded(q.frame.scene_revision);
     check("first frame", cache.decide(q), action::render);
     cache.image_uploaded(q);
     check("still", cache.decide(q), action::reuse);
@@ -27,11 +28,17 @@ int main() {
         edit(next);
         check(name, cache.decide(next), action::render);
     };
-    changed("eye", [](auto& v) { v.eye.x += 1; });
-    changed("target", [](auto& v) { v.target.y += 1; });
-    changed("FOV", [](auto& v) { v.fov_degrees += 1; });
-    changed("width", [](auto& v) { ++v.width; });
-    changed("height", [](auto& v) { ++v.height; });
+    changed("eye", [](auto& v) { v.frame.camera.eye.x += 1; });
+    changed("target", [](auto& v) { v.frame.camera.target.y += 1; });
+    changed("FOV", [](auto& v) { v.frame.camera.lens.fov_degrees += 1; });
+    changed("up", [](auto& v) { v.frame.camera.up.z += 0.1f; });
+    changed("near", [](auto& v) { v.frame.camera.lens.near_plane += 1; });
+    changed("far", [](auto& v) { v.frame.camera.lens.far_plane += 1; });
+    auto raster_only = q;
+    raster_only.frame.raster_ambient.x += 1;
+    check("raster ambient",cache.decide(raster_only),action::reuse);
+    changed("width", [](auto& v) { ++v.frame.camera.width; });
+    changed("height", [](auto& v) { ++v.frame.camera.height; });
     changed("spp", [](auto& v) { ++v.settings.spp; });
     changed("depth", [](auto& v) { ++v.settings.max_depth; });
     changed("scale", [](auto& v) { v.settings.resolution_scale *= 0.5f; });
@@ -49,7 +56,7 @@ int main() {
     // CPU 场景发生变化
     auto next_scene = q;
 
-    ++next_scene.scene_revision;
+    ++next_scene.frame.scene_revision;
 
     check(
         "scene revision changed",
@@ -65,7 +72,7 @@ int main() {
     );
 
     // 模拟上传成功
-    cache.scene_uploaded(next_scene.scene_revision);
+    cache.scene_uploaded(next_scene.frame.scene_revision);
 
     // GPU 场景已更新，但旧图像必须失效
     check(

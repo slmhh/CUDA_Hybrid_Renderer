@@ -31,7 +31,8 @@ __global__ void render_mesh(
             world,
             area_light,
             cam.max_depth,
-            &random_state
+            &random_state,
+            cam.primary_interval
         );
     }
 

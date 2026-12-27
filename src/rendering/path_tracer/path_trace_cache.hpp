@@ -1,16 +1,13 @@
 #pragma once
 
-#include "../../core/math3d.hpp"
+#include "../../scene/scene_camera.hpp"
 #include "../render_settings.hpp"
 #include <cstdint>
 
 // 记录实际用于生成射线的输入。曝光与色调映射只影响显示，不属于路径追踪输入。
 struct trace_request {
-    math3d::vec3 eye, target;
-    float fov_degrees;
-    int width, height;
+    scene_frame frame;
     path_trace_settings settings;
-    std::uint64_t scene_revision = 0;
 };
 
 enum class trace_action {
@@ -38,18 +35,22 @@ public:
     ) const {
         // ================= 第一层：场景缓存 =================
         if(!scene_ready_ ||
-            uploaded_scene_revision_ != request.scene_revision){
+            uploaded_scene_revision_ != request.frame.scene_revision){
             return trace_action::rebuild;
         }
 
         // ================= 第二层：图像缓存 =================
+        const auto& old = image_.frame.camera;
+        const auto& next = request.frame.camera;
         if(force_render ||
             !image_ready_ ||
-            !same_point(image_.eye, request.eye) ||
-            !same_point(image_.target, request.target) ||
-            image_.fov_degrees != request.fov_degrees ||
-            image_.width != request.width ||
-            image_.height != request.height ||
+            !same_point(old.eye, next.eye) ||
+            !same_point(old.target, next.target) ||
+            !same_point(old.up, next.up) ||
+            old.lens.fov_degrees != next.lens.fov_degrees ||
+            old.lens.near_plane != next.lens.near_plane ||
+            old.lens.far_plane != next.lens.far_plane ||
+            old.width != next.width || old.height != next.height ||
             image_.settings.spp != request.settings.spp ||
             image_.settings.max_depth != request.settings.max_depth ||
             image_.settings.resolution_scale != request.settings.resolution_scale){

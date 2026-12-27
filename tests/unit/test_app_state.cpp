@@ -8,9 +8,10 @@
 int main() {
     using K = key_code;
     using A = frame_action;
-    app_state s(orbit_camera({4, 3, 6}, {0, -0.25f, 0}));
+    app_state s;
+    scene_camera cam(scene_settings{});
     auto tick = [&](input_frame f, int width = 640) {
-        return s.update(f, 0.1f, math3d::radians(38), 360, width, 360);
+        return s.update(f, 0.1f, cam, 360, width, 360);
     };
     auto press = [&](K key) {
         input_frame f{};
@@ -54,26 +55,31 @@ int main() {
     hold(K::DOWN);
     CHECK(s.exposure_ev == 0);
 
-    const auto eye = s.cam.position();
+    const auto eye = cam.position();
+    hold(K::Z);
+    CHECK(cam.lens().fov_degrees == 35 && cam.position().x == eye.x);
+    hold(K::X);
+    CHECK(cam.lens().fov_degrees == 38);
+    hold(K::X);
     mouse = {};
     mouse.cursor_dx = 24;
     mouse.mouse_down[0] = mouse.mouse_pressed[0] = true;
     tick(mouse);
-    CHECK(s.cam.position().x == eye.x);
+    CHECK(cam.position().x == eye.x);
     mouse.mouse_pressed[0] = false;
     tick(mouse);
-    CHECK(s.cam.position().x != eye.x);
+    CHECK(cam.position().x != eye.x);
     mouse.mouse_down[0] = false;
     mouse.mouse_down[1] = true;
     tick(mouse);
-    CHECK(s.cam.target().x != 0);
-    const auto distance = math3d::length(s.cam.position() - s.cam.target());
+    CHECK(cam.target().x != 0);
+    const auto distance = math3d::length(cam.position() - cam.target());
     mouse = {};
     mouse.scroll_dy = 1;
     tick(mouse);
-    CHECK(math3d::length(s.cam.position() - s.cam.target()) < distance);
+    CHECK(math3d::length(cam.position() - cam.target()) < distance);
     press(K::R);
-    CHECK(s.cam.position().x == eye.x);
+    CHECK(cam.position().x == eye.x && cam.lens().fov_degrees == 38);
     CHECK(s.tone_mapping_enabled && !s.vsync_enabled && s.use_cuda());
 
     // 使用非默认设置，确保取消和失败时真正恢复用户快照。
@@ -81,7 +87,8 @@ int main() {
         return !s.benchmarking() && q.spp == 16 && q.max_depth == 7 && q.resolution_scale == 0.75f;
     };
     CHECK(press(K::B) == A::profile && s.benchmarking());
-    press(K::M); press(K::V); hold(K::UP); press(K::NUM_2);
+    press(K::M); press(K::V); hold(K::UP); hold(K::X); press(K::NUM_2);
+    CHECK(cam.lens().fov_degrees == 38);
     CHECK(s.use_cuda() && !s.vsync_enabled && s.exposure_ev == 0 && q.spp == 1);
     CHECK(press(K::B) == A::cancelled && restored() && !s.vsync_enabled);
     press(K::V); press(K::B);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "scene_object.hpp"
+#include "scene_camera.hpp"
 
 #include <cstddef>
 #include <string>
@@ -19,7 +20,27 @@ struct transform_update_stats{
 };
 
 class scene{
+    math3d::vec3 raster_ambient_;
+    scene_camera camera_;
     public:
+        scene() : scene(scene_settings{}) {}
+        explicit scene(const scene_settings& settings)
+            : raster_ambient_(settings.raster_ambient), camera_(settings) {}
+        scene_camera& active_camera() { return camera_; }
+        const scene_camera& active_camera() const { return camera_; }
+
+        // 一次更新世界矩阵，再为两个后端提取同一时刻的相机、灯光和版本号。
+        bool prepare_frame(int width, int height, scene_frame& out){
+            scene_frame next{};
+            next.camera = camera_.snapshot(width,height);
+            if(!next.camera.valid() || !update_world_transforms() || !world_light(next.light))
+                return false;
+            next.raster_ambient = raster_ambient_;
+            next.scene_revision = revision();
+            out = next;
+            return true;
+        }
+
         object_id add_solid(
             std::string name,
             const solid_properties& solid,

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "input.hpp"
-#include "orbit_camera.hpp"
+#include "../scene/scene_camera.hpp"
 #include "render_benchmark.hpp"
 #include <algorithm>
 #include <cmath>
@@ -22,16 +22,12 @@ enum class frame_action {
 
 // 统一管理应用状态
 struct app_state {
-    const orbit_camera initial_camera;
-    orbit_camera cam;
     render_mode mode = render_mode::rasterization;
     path_trace_settings cuda_settings{};
     bool vsync_enabled = true;
     float exposure_ev = 0.0f;
     bool tone_mapping_enabled = true;
     int debug_mode = 0;
-
-    explicit app_state(const orbit_camera& initial) : initial_camera(initial),cam(initial){}
 
     bool use_cuda() const {
         return mode == render_mode::path_tracing;
@@ -52,7 +48,7 @@ struct app_state {
     // 只消费输入快照，不访问 GLFW。平移使用逻辑窗口高度，测试使用实际像素尺寸
     frame_action update(const input_frame& frame,
                         float dt,
-                        float fov_y,
+                        scene_camera& cam,
                         int window_height,
                         int width,
                         int height){
@@ -95,7 +91,7 @@ struct app_state {
             vsync_enabled = !vsync_enabled;
             std::printf("VSync: %s\n",vsync_enabled ? "ON" : "OFF");
         }
-        adjust_view(frame,dt,fov_y,window_height);
+        adjust_view(frame,dt,cam,window_height);
         return use_cuda() && frame.was_key_pressed(key_code::P)
              ? frame_action::profile : frame_action::draw;
     }
@@ -159,7 +155,7 @@ private:
         }
     }
 
-    void adjust_view(const input_frame& frame,float dt,float fov_y,int window_height){
+    void adjust_view(const input_frame& frame,float dt,scene_camera& cam,int window_height){
         auto down = [&](key_code key){
             return frame.is_key_down(key);
         };
@@ -175,12 +171,19 @@ private:
             std::printf("Tone Mapping: %s,EV: %.2f\n",tone_mapping_enabled ? "ON" : "OFF",exposure_ev);
         }
         if(frame.was_key_pressed(key_code::R)){
-            cam = initial_camera;
+            cam.reset();
             exposure_ev = 0.0f;
             tone_mapping_enabled = true;
             return;
         }
 
+        // Z/X 只改变镜头视角，滚轮仍然改变相机到目标的距离。
+        const int zoom = down(key_code::X) - down(key_code::Z);
+        if(zoom){
+            auto lens = cam.lens();
+            lens.fov_degrees = std::clamp(lens.fov_degrees + zoom * 30.0f * dt, 10.0f, 120.0f);
+            cam.set_lens(lens);
+        }
         // 忽略刚按下鼠标的那一帧，防止按下前的光标位移导致相机跳变
         const float dx = static_cast<float>(frame.cursor_dx);
         const float dy = static_cast<float>(frame.cursor_dy);
@@ -191,7 +194,7 @@ private:
             cam.rotate(dx,dy);
         }
         else if(dragging(mouse_button::RIGHT)){
-            cam.pan(dx,dy,fov_y,window_height);
+            cam.pan(dx,dy,window_height);
         }
         if(frame.scroll_dy != 0.0){
             cam.dolly(static_cast<float>(frame.scroll_dy));

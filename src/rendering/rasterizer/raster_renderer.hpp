@@ -5,6 +5,7 @@
 #include "gl_program.hpp"
 #include "gl_texture_2d.hpp"
 #include "../../scene/scene_object.hpp"
+#include "../../scene/scene_camera.hpp"
 #include "../../loading/obj_loader.hpp"
 #include <vector>
 #include <memory>
@@ -12,11 +13,8 @@
 
 // 每帧传入的相机和模型状态，由应用层处理输入后计算。
 struct raster_frame {
-    int width, height;
-    math3d::mat4 view, projection;
-    math3d::vec3 eye;
+    const scene_frame& scene;
     int debug_mode;
-    world_sphere_light light;
 };
 
 struct raster_stats {
@@ -56,7 +54,7 @@ class raster_renderer {
 
 public:
     raster_renderer();
-    bool initialize(const std::string& shader_dir, const math3d::vec3& ambient,
+    bool initialize(const std::string& shader_dir,
                     const std::vector<obj_material>& materials);
     bool upload_mesh(mesh_id id, const std::vector<gl_vertex>& vertices,
                      const std::vector<unsigned int>& indices, const std::vector<int>& face_ids);
