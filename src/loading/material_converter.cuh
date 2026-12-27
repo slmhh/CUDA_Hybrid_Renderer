@@ -1,6 +1,7 @@
 #pragma once
 
 #include "obj_loader.hpp"
+#include "../gpu/texture_cache.hpp"
 #include "../gpu/cuda/device_texture.cuh"
 #include "../materials/material.cuh"
 
@@ -8,11 +9,14 @@
 #include <vector>
 #include <utility>
 
-// 一组 OBJ/MTL 材质贴图；对象析构时释放持有的 GPU 纹理
+// 所有槽位只借用同一缓存的 RGBA8，颜色解码由 CUDA 采样函数负责。
 struct obj_material_texture_set {
-    std::vector<device_texture> base_color;
-    std::vector<device_texture> roughness;
-    std::vector<device_texture> metallic;
+    struct slot {
+        gpu_texture_image image{};
+        gpu_texture_image view() const noexcept { return image; }
+    };
+    texture_cache<device_texture> cache;
+    std::vector<slot> base_color, roughness, metallic;
 
     obj_material_texture_set(const obj_material_texture_set&) = delete;
     obj_material_texture_set& operator=(const obj_material_texture_set&) = delete;
@@ -28,9 +32,10 @@ struct obj_material_texture_set {
     void release() noexcept {
         for(auto* group : {&base_color, &roughness, &metallic}){
             for(auto& texture : *group){
-                texture = device_texture{};
+                texture = {};
             }
         }
+        cache.clear();
     }
 };
 
@@ -41,7 +46,7 @@ inline bool upload_obj_material_textures(
     std::string& error
 ){
     obj_material_texture_set next(materials.size());
-    auto upload = [&](const std::shared_ptr<const image_data>& image, device_texture& dst){
+    auto upload = [&](const image_ref& image, obj_material_texture_set::slot& dst){
         if(!image){
             return true;
         }
@@ -49,7 +54,12 @@ inline bool upload_obj_material_textures(
             error = "Invalid RGBA8 material image.";
             return false;
         }
-        return dst.upload(image->pixels.data(), image->width, image->height, error);
+        const auto* owner = next.cache.acquire(image,output.cache,[&](device_texture& tex){
+            return tex.upload(image->pixels.data(),image->width,image->height,error);
+        });
+        if(!owner) return false;
+        dst.image = owner->view();
+        return true;
     };
     for(std::size_t i = 0; i < materials.size();i++){
         const auto& src = materials[i];

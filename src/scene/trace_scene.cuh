@@ -38,6 +38,7 @@ public:
                 return false;
             }
             materials_ready_ = true;
+            std::printf("CUDA material textures: %zu\n", textures_.cache.size());
         }
 
         // ================= 创建 CPU 场景 =================

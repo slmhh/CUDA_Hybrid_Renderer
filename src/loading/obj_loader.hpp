@@ -1,6 +1,6 @@
 #pragma once
 
-#include "image_data.hpp"
+#include "texture_library.hpp"
 #include "../../third_party/tiny_obj_loader.h"
 #include <array>
 #include <memory>
@@ -35,4 +35,5 @@ bool load_obj_source(const std::string& path,
     obj_mesh_source& output,
     std::string& warning,
     std::string& error,
-    mtl_mapping mapping = mtl_mapping::standard);
+    mtl_mapping mapping = mtl_mapping::standard,
+    texture_library* shared_textures = nullptr);

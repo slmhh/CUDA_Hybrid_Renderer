@@ -18,6 +18,8 @@ bool raster_renderer::initialize(const std::string& shader_dir,
                                  const std::vector<obj_material>& materials){
     // 每个 MTL 材质占一个槽位，最后一个留给没有 usemtl 的三角形。
     std::vector<material_slot> slots(materials.size() + 1);
+    // 一张图用作颜色时为 sRGB，粗糙度和金属度都只读取线性 R 通道。
+    texture_cache<gl_texture_2d> colors, scalars;
     for(std::size_t i = 0;i < materials.size();i++){
         const auto& mat = materials[i];
         auto& slot = slots[i];
@@ -25,7 +27,14 @@ bool raster_renderer::initialize(const std::string& shader_dir,
         slot.roughness = mat.roughness;
         slot.metallic = mat.metallic;
         auto upload = [&](int unit,const auto& image,gl_texture_type type){
-            return !image || slot.maps[unit].upload(*image,type);
+            if(!image) return true;
+            const bool srgb = type == gl_texture_type::BASE_COLOR;
+            auto& cache = srgb ? colors : scalars;
+            const auto* owner = cache.acquire(image,srgb ? colors_ : scalars_,
+                [&](gl_texture_2d& texture){ return texture.upload(*image,type); });
+            if(!owner) return false;
+            slot.maps[unit] = owner->id();
+            return true;
         };
         if(!upload(0,mat.base_image,gl_texture_type::BASE_COLOR) ||
             !upload(1,mat.roughness_image,gl_texture_type::ROUGHNESS) ||
@@ -52,8 +61,11 @@ bool raster_renderer::initialize(const std::string& shader_dir,
     glUniform1i(u_.rough_map,1);
     glUniform1i(u_.metal_map,2);
     glUseProgram(0);
+    if(glGetError() != GL_NO_ERROR) return false;
+    colors_ = std::move(colors);
+    scalars_ = std::move(scalars);
     slots_ = std::move(slots);
-    return glGetError() == GL_NO_ERROR;
+    return true;
 }
 
 bool raster_renderer::upload_mesh(mesh_id id, const std::vector<gl_vertex>& vertices,
@@ -128,7 +140,7 @@ bool raster_renderer::draw(
             const auto& slot = slots_[range.slot];
             int mask = 0;
             for(int unit = 0;unit < 3;unit++){
-                const auto texture = slot.maps[unit].id();
+                const auto texture = slot.maps[unit];
                 glActiveTexture(GL_TEXTURE0 + unit);
                 glBindTexture(GL_TEXTURE_2D,texture);
                 if(texture){

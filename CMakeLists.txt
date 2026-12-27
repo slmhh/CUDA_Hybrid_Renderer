@@ -23,6 +23,7 @@ include(CTest)
 # 共享实现按模块编译。两个第三方实现宏各自只在一个翻译单元中定义。
 add_library(asset_loader STATIC
     src/loading/obj_loader.cpp
+    src/loading/texture_library.cpp
     src/loading/image_loader.cpp
     src/loading/stb_image_impl.cpp
     src/loading/tinyobj_impl.cpp)
@@ -109,7 +110,7 @@ if(BUILD_TESTING)
             list(APPEND test_targets ${name})
         endforeach()
     endforeach()
-    target_link_libraries(test_window PRIVATE window)
+    target_link_libraries(test_window PRIVATE gl_passes)
     foreach(name IN ITEMS test_scene test_bvh test_path_lighting)
         target_link_libraries(${name} PRIVATE bvh)
     endforeach()

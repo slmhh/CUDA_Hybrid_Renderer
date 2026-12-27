@@ -101,13 +101,14 @@ int main() {
     CHECK(cudaMemcpy(sample, old.pixels, 4, cudaMemcpyDeviceToHost) == cudaSuccess);
     source[0].roughness_image = image;
     CHECK(upload_obj_material_textures(source, textures, error));
-    CHECK(textures.roughness[0].view().pixels);
+    CHECK(textures.cache.size() == 1 && textures.roughness[0].view().pixels == old.pixels);
+    CHECK(textures.base_color[0].view().pixels == old.pixels);
     source[0].roughness_image.reset();
     CHECK(upload_obj_material_textures(source, textures, error));
     CHECK(!textures.roughness[0].view().pixels);
     textures.release();
     textures.release();
-    CHECK(!textures.base_color[0].view().pixels);
+    CHECK(!textures.base_color[0].view().pixels && textures.cache.size() == 0);
     std::puts("[PASS] OBJ group rollback, reload and repeated release");
     return 0;
 }

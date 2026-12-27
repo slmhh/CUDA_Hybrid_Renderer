@@ -4,6 +4,8 @@
 #include "../../src/rendering/rasterizer/gl_program.hpp"
 #include "../../src/rendering/rasterizer/gl_vertex_array.hpp"
 #include "../../src/rendering/rasterizer/gl_texture_2d.hpp"
+#include "../../src/rendering/rasterizer/raster_renderer.hpp"
+#include "../../src/scene/scene.hpp"
 #include "../../src/rendering/display/post_process_pass.hpp"
 #include <cstdio>
 #include <type_traits>
@@ -56,6 +58,32 @@ int main() {
             second = std::move(first);
             CHECK(!first.id() && !glIsTexture(replaced) && glIsTexture(texture));
             CHECK(!second.upload({}, gl_texture_type::METALLIC) && second.id() == texture);
+
+            // 同一张图片挂到两个材质的三个通道，实际只需 sRGB 和 R8 两种纹理。
+            auto shared = std::make_shared<image_data>(image);
+            obj_material mat;
+            mat.base_image = mat.roughness_image = mat.metallic_image = shared;
+            raster_renderer raster;
+            CHECK(raster.initialize("assets/shaders",{mat,mat}));
+            CHECK(raster.texture_count() == 2);
+            CHECK(raster.upload_mesh(1,{{0,0,0,0,0},{1,0,0,1,0},{0,1,0,0,1}},
+                                     {0,1,2,0,1,2},{0,1}));
+            scene world;
+            CHECK(world.add_mesh("Shared",1));
+            scene_frame frame{};
+            CHECK(world.prepare_frame(64,48,frame));
+            raster_stats stats;
+            CHECK(raster.draw({frame,0},world.objects(),stats) && stats.draw_calls == 2);
+            GLint ids[3]{};
+            for(int unit = 0; unit < 3; ++unit){
+                glActiveTexture(GL_TEXTURE0 + unit);
+                glGetIntegerv(GL_TEXTURE_BINDING_2D,&ids[unit]);
+                GLint format = 0;
+                glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_INTERNAL_FORMAT,&format);
+                CHECK(format == (unit == 0 ? GL_SRGB8_ALPHA8 : GL_R8));
+            }
+            CHECK(ids[0] && ids[1] && ids[0] != ids[1] && ids[1] == ids[2]);
+            glActiveTexture(GL_TEXTURE0);
 
             gl_vertex_array array;
             vao = array.id();

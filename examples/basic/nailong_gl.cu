@@ -14,7 +14,7 @@
 #include "../../src/rendering/display/path_trace_session.cuh"
 #include "../../src/rendering/display/post_process_pass.hpp"
 
-#include "../../src/loading/mesh_converter.cuh"
+#include "../../src/scene/mesh_library.cuh"
 #include "../../src/core/app_state.hpp"
 #include "../../src/profiling/profile_report.hpp"
 
@@ -150,61 +150,6 @@ static void convert_to_gl_mesh_data(
             static_cast<unsigned int>(index)
         );
     }
-}
-
-// 加载 OBJ 模型，并生成 OpenGL 可使用的顶点和索引数据
-static bool load_gl_obj(
-    const std::string& obj_path,
-    float target_height,
-    float floor_height,
-    float yaw_degrees,
-    obj_mesh_source& source,
-    obj_mesh_data& converted
-){
-    std::string warning;
-    std::string error;
-
-    // 读取 OBJ 和 MTL
-    const bool loaded = load_obj_source(
-        obj_path,
-        source,
-        warning,
-        error,
-        mtl_mapping::legacy_ns_reflection
-    );
-
-    if (!warning.empty()) {
-        std::fprintf(
-            stderr,
-            "OBJ warning: %s\n",
-            warning.c_str()
-        );
-    }
-
-    if (!loaded) {
-        std::fprintf(
-            stderr,
-            "OBJ load failed: %s\n",
-            error.c_str()
-        );
-        return false;
-    }
-    // 复用原有的模型朝向调整、缩放、居中及法线处理
-    if (!convert_obj_mesh(
-            source,
-            obj_transform{-90.0f, yaw_degrees, target_height, floor_height},
-            converted,
-            error
-        )) {
-        std::fprintf(
-            stderr,
-            "OBJ conversion failed: %s\n",
-            error.c_str()
-        );
-        return false;
-    }
-
-    return true;
 }
 
 // 创建奶龙示例中的基本几何体
@@ -366,27 +311,19 @@ int main(int argc, char** argv) {
 
     mesh_library resources;
 
-    // 两个渲染后端共享的 CPU 模型数据
-    obj_mesh_source source;
-    obj_mesh_data converted;
-
-    // 场景地面高度
     const float ground_y = demo.ground_y;
-    if (!load_gl_obj(
-        demo.obj_path,
-        demo.model_height,
-        0.0f, // 脚底作为局部原点，地面高度只在场景变换中应用一次。
-        demo.model_yaw_degrees,
-        source,
-        converted
-    )) {
+    // 只把导入时烘焙到顶点的参数纳入缓存键，实例变换保存在 Scene 中。
+    const obj_transform placement{-90.0f, demo.model_yaw_degrees, demo.model_height, 0.0f};
+    std::string warning, load_error;
+    const mesh_id nailong_mesh_id = resources.load(
+        demo.obj_path, placement, warning, load_error, mtl_mapping::legacy_ns_reflection);
+    if (!warning.empty()) std::fprintf(stderr, "OBJ warning: %s\n", warning.c_str());
+    if (!nailong_mesh_id) {
+        std::fprintf(stderr, "OBJ import failed: %s\n", load_error.c_str());
         return 1;
     }
 
-    // GL 资源随窗口存活，初始化时一次性加载着色器、材质及 uniform 位置。
     const std::string shader_dir = "../../assets/shaders";
-    const mesh_id nailong_mesh_id = resources.add(std::move(converted), std::move(source.materials));
-    if (!nailong_mesh_id) return 1;
     raster_renderer raster;
     post_process_pass post;
     if (!raster.initialize(shader_dir, resources.materials()) ||
@@ -394,6 +331,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Failed to initialize rendering passes.\n");
         return 1;
     }
+    std::printf("Resources: %zu meshes, %zu CPU images, %zu GL textures\n",
+                resources.size(), resources.textures().size(), raster.texture_count());
     // 只在加载时转换并上传，每个实例通过 mesh_id 复用 GPU 数据。
     for (size_t i = 0; i < resources.size(); ++i) {
         const auto id = static_cast<mesh_id>(i + 1);

@@ -7,6 +7,7 @@
 #include "../../scene/scene_object.hpp"
 #include "../../scene/scene_camera.hpp"
 #include "../../loading/obj_loader.hpp"
+#include "../../gpu/texture_cache.hpp"
 #include <vector>
 #include <memory>
 #include <unordered_map>
@@ -31,7 +32,7 @@ class raster_renderer {
         std::array<float, 3> color{0.8f, 0.8f, 0.8f};
         float roughness = 0.6f;
         float metallic = 0.0f;
-        gl_texture_2d maps[3];
+        GLuint maps[3]{}; // 借用缓存持有的 OpenGL 纹理名称
     };
     struct material_range { std::size_t first, count, slot; };
     struct uniforms {
@@ -49,11 +50,13 @@ class raster_renderer {
             : geometry(v.data(),v.size(),i.data(),i.size()) {}
     };
     gl_mesh ground_, sphere_;
+    texture_cache<gl_texture_2d> colors_, scalars_;
     std::vector<material_slot> slots_;
     std::unordered_map<mesh_id, std::unique_ptr<uploaded_mesh>> meshes_;
 
 public:
     raster_renderer();
+    std::size_t texture_count() const { return colors_.size() + scalars_.size(); }
     bool initialize(const std::string& shader_dir,
                     const std::vector<obj_material>& materials);
     bool upload_mesh(mesh_id id, const std::vector<gl_vertex>& vertices,

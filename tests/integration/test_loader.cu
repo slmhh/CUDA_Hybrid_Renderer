@@ -1,5 +1,6 @@
 #include "../../src/loading/mesh_converter.cuh"
 #include "../../src/loading/material_converter.cuh"
+#include "../../src/scene/mesh_library.cuh"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -13,6 +14,40 @@
 int main() {
     const std::string model = "assets/models/nailong/big_nailong.obj";
     std::string warning, error;
+    {
+        texture_library images;
+        CHECK(!images.load("assets/textures/__missing__.png", error) && !error.empty());
+        CHECK(images.size() == 0 && !images.find(0));
+        const auto tex = images.load("assets/textures/nailoong.png", error);
+        CHECK(tex && error.empty() && images.find(tex)->valid());
+        CHECK(images.load("./assets/models/../textures/nailoong.png",error) == tex);
+        CHECK(images.size() == 1 && !images.find(tex + 1));
+
+        mesh_library resources;
+        const std::string cube = "assets/models/test_cube.obj";
+        const auto first = resources.load(cube,{},warning,error);
+        CHECK(first && resources.textures().size() == 1);
+        CHECK(!resources.load("assets/models/__missing__.obj",{},warning,error));
+        CHECK(resources.load("assets/./models/test_cube.obj",{},warning,error) == first);
+        CHECK(error.empty() && resources.size() == 1 && resources.materials().size() == 2);
+        const auto second = resources.load("tests/fixtures/shared_texture.obj",{},warning,error);
+        CHECK(second && second != first && resources.find(second)->geometry.triangle_count() == 1);
+        CHECK(resources.find(second)->triangle_material_ids.front() == 2);
+        const auto rotated = resources.load(cube,{0,30,0,0},warning,error);
+        const auto legacy = resources.load(cube,{},warning,error,mtl_mapping::legacy_ns_reflection);
+        CHECK(rotated && legacy && resources.size() == 4);
+        CHECK(resources.textures().size() == 1 && resources.materials().size() == 8);
+        const auto& shared = resources.materials().front().base_image;
+        CHECK(shared && shared == resources.textures().find(1));
+        for (const auto& mat : resources.materials()) {
+            if (mat.name == "warm") CHECK(mat.base_image == shared);
+        }
+        obj_material_texture_set uploaded(0);
+        CHECK(upload_obj_material_textures(resources.materials(),uploaded,error));
+        CHECK(uploaded.cache.size() == 1);
+        CHECK(uploaded.base_color[0].view().pixels == uploaded.base_color[2].view().pixels);
+        std::puts("[PASS] 4 mesh variants, 1 CPU image, 1 CUDA allocation");
+    }
     obj_mesh_source source;
     obj_mesh_data data;
     obj_material_texture_set gpu(0);

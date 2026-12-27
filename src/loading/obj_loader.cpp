@@ -58,28 +58,13 @@ namespace{
             }
     };
 
-    // 缓存只在本次导入期间存在，材质通过 shared_ptr 延长像素寿命
-    using image_ref = std::shared_ptr<const image_data>;
-    using image_cache = std::map<fs::path,image_ref>;
-    bool read_map(image_cache& cache,
-                const fs::path& root,
-                const std::string& file,
-                image_ref& out,
-                std::string& error
-    ){
-        if(file.empty()){
-            return true;
-        }
-        const auto path = (root / file).lexically_normal();
-        auto& entry = cache[path];
-        if(!entry){
-            auto image = std::make_shared<image_data>();
-            if(!load_rgba_image(path.string(),*image,error)){
-                return false;
-            }
-            entry = std::move(image);
-        }
-        out = entry;
+    bool read_map(texture_library& cache, const fs::path& root, const std::string& file,
+                  image_ref& out, std::string& error){
+        if(file.empty()) return true;
+        // 同名贴图可能来自不同目录，先相对于各自 MTL 定位。
+        const auto id = cache.load((root / file).string(), error);
+        if(!id) return false;
+        out = cache.find(id);
         return true;
     }
 } // namespace
@@ -88,7 +73,8 @@ bool load_obj_source(const std::string& path,
                     obj_mesh_source& output,
                     std::string& warning,
                     std::string& error,
-                    mtl_mapping mapping
+                    mtl_mapping mapping,
+                    texture_library* shared_textures
 ){
     warning.clear();
     error.clear();
@@ -116,7 +102,9 @@ bool load_obj_source(const std::string& path,
         return false;
     }
 
-    image_cache cache;
+    // 离线示例保持原调用方式。跨模型导入由 mesh_library 提供同一份缓存。
+    texture_library local;
+    auto& cache = shared_textures ? *shared_textures : local;
     for(std::size_t i = 0;i < raw.size();i++){
         const auto& src = raw[i];
         const auto& directory = reader.roots[i];

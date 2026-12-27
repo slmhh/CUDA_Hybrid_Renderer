@@ -1,0 +1,7 @@
+# A second OBJ referencing the cube's MTL from a different directory.
+mtllib ../../assets/models/test_cube.mtl
+v 0 0 0
+v 1 0 0
+v 0 1 0
+usemtl warm
+f 1 2 3
