@@ -15,7 +15,7 @@ raster_renderer::raster_renderer()
     : ground_(make_gl_plane()),sphere_(make_gl_uv_sphere()){}
 
 bool raster_renderer::initialize(const std::string& shader_dir,
-                                 const raster_lighting& lighting,
+                                 const math3d::vec3& ambient,
                                  const std::vector<obj_material>& materials){
     // 每个 MTL 材质占一个槽位，最后一个留给没有 usemtl 的三角形。
     std::vector<material_slot> slots(materials.size() + 1);
@@ -39,7 +39,8 @@ bool raster_renderer::initialize(const std::string& shader_dir,
     if(!program_.load(shader_dir + "/pbr.vert",shader_dir + "/pbr.frag",{
         {"u_model",u_.model},{"u_view",u_.view},{"u_projection",u_.projection},
         {"u_camera_position",u_.eye},{"u_debug_mode",u_.debug},
-        {"u_light_direction",u_.direction},{"u_light_color",u_.light},
+        {"u_light_position",u_.light_position},{"u_light_intensity",u_.light_intensity},
+        {"u_light_radius",u_.light_radius},{"u_emitter",u_.emitter},
         {"u_ambient_color",u_.ambient},{"u_texture_mask",u_.mask},
         {"u_base_color",u_.color},{"u_roughness",u_.roughness},{"u_metallic",u_.metallic},
         {"u_base_color_texture",u_.base_map},{"u_roughness_texture",u_.rough_map},
@@ -51,9 +52,7 @@ bool raster_renderer::initialize(const std::string& shader_dir,
     glUniform1i(u_.base_map,0);
     glUniform1i(u_.rough_map,1);
     glUniform1i(u_.metal_map,2);
-    set_vec(u_.direction,lighting.direction);
-    set_vec(u_.light,lighting.color);
-    set_vec(u_.ambient,lighting.ambient);
+    set_vec(u_.ambient,ambient);
     glUseProgram(0);
     slots_ = std::move(slots);
     return glGetError() == GL_NO_ERROR;
@@ -105,6 +104,11 @@ bool raster_renderer::draw(
     glUseProgram(program_.id());
     glUniform1i(u_.debug,frame.debug_mode);
     set_vec(u_.eye,frame.eye);
+    const auto& light = frame.light;
+    set_vec(u_.light_position,light.center);
+    set_vec(u_.light_intensity,light.point_intensity());
+    glUniform1f(u_.light_radius,light.radius);
+    glUniform1i(u_.emitter,0);
     set_matrix(u_.view,frame.view);
     set_matrix(u_.projection,frame.projection);
 
@@ -161,6 +165,17 @@ bool raster_renderer::draw(
 
         stats.triangles += geometry.triangle_count();
 
+        ++stats.draw_calls;
+    }
+    // 显示与 CUDA 发光球同位置、同尺寸的球面，颜色直接输出线性辐亮度。
+    if(light.enabled()){
+        const float r = light.radius;
+        set_matrix(u_.model,math3d::translate(light.center) * math3d::scale({r,r,r}));
+        set_vec(u_.color,light.emission);
+        glUniform1i(u_.emitter,1);
+        sphere_.draw();
+        stats.light_drawn = true;
+        stats.triangles += sphere_.triangle_count();
         ++stats.draw_calls;
     }
     gl_hdr_framebuffer::unbind();

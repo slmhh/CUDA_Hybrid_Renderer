@@ -102,6 +102,12 @@ static void update_title(GLFWwindow* window, const app_state& state, const frame
     std::string caption = "Selected: ";
     caption += selected ? selected->name : "None";
     if (selected && !selected->visible) caption += " (hidden)";
+    if (selected && selected->is_light()) {
+        char info[80];
+        std::snprintf(info, sizeof(info), " | Le %.2f | Y %.2f", selected->light().intensity,
+                      selected->world_position().y);
+        caption += info;
+    }
     caption += " | ";
     caption += title;
     glfwSetWindowTitle(window, caption.c_str());
@@ -333,25 +339,6 @@ int main(int argc, char** argv) {
 
     // ================= 光照参数 =================
 
-    // 世界空间中从物体指向光源的方向
-    // 光源位于模型左侧、上方、前方
-    const math3d::vec3 light_direction(
-        -0.3f,
-        1.0f,
-        1.0f
-    );
-
-    // PBR 方向光强度
-    // 漫反射 BRDF 包含 1/PI，因此提高入射光强度
-    constexpr float light_intensity = 3.0f;
-
-    // 略带暖色的方向光
-    const math3d::vec3 light_color(
-        1.0f * light_intensity,
-        0.95f * light_intensity,
-        0.9f * light_intensity
-    );
-
     // 环境光，用于近似间接光照
     const math3d::vec3 ambient_color(
         0.25f,
@@ -417,7 +404,7 @@ int main(int argc, char** argv) {
     if (!nailong_mesh_id) return 1;
     raster_renderer raster;
     post_process_pass post;
-    if (!raster.initialize(shader_dir, {light_direction, light_color, ambient_color},
+    if (!raster.initialize(shader_dir, ambient_color,
                            resources.materials()) ||
         !post.initialize(shader_dir)) {
         std::fprintf(stderr, "Failed to initialize rendering passes.\n");
@@ -437,15 +424,6 @@ int main(int argc, char** argv) {
     }
     int exit_code = 0;
 
-    // CUDA 球形面光源
-    const sphere_light area_light(
-        point3(0.0f, 3.0f, 0.0f),
-        0.6f,
-        color(4.0f, 4.0f, 4.0f)
-    );
-
-    // OpenGL 和 CUDA 共用的场景物体参数
-    // 创建 CPU 场景
     scene world;
 
     // 添加地面与三个球体
@@ -463,6 +441,12 @@ int main(int argc, char** argv) {
     companion.scale = {0.60f, 0.60f, 0.60f};
     const auto companion_id = world.add_mesh("Nailong Mini", nailong_mesh_id, companion);
     if (!companion_id) return 1;
+
+    // 保留原 CUDA 场景的白色球灯参数，两个后端从同一个对象取值。
+    transform lamp;
+    lamp.position = {0.0f, 3.0f, 0.0f};
+    const auto lamp_id = world.add_light("Main Light", light_properties{}, lamp);
+    if (!lamp_id) return 1;
 
     object_controls editor(world, nailong_id);
     bool refresh_title = true;
@@ -499,8 +483,7 @@ int main(int argc, char** argv) {
 
     path_trace_session tracer(
         resources,
-        world.objects(),
-        area_light
+        world.objects()
     );
     const auto& cuda_image = tracer.image();
     double last_time = glfwGetTime();
@@ -559,7 +542,8 @@ int main(int argc, char** argv) {
             editor.update(world, frame, dt);
             refresh_title = refresh_title || old_mode != state.mode ||
                 frame.was_key_pressed(key_code::TAB) || frame.was_key_pressed(key_code::H) ||
-                frame.was_key_pressed(key_code::R);
+                frame.was_key_pressed(key_code::R) || frame.was_key_pressed(key_code::LEFT_BRACKET) ||
+                frame.was_key_pressed(key_code::RIGHT_BRACKET);
         }
         // 更新当前场景的变换
         // 场景静止时通过 Dirty Flag 直接返回
@@ -573,6 +557,11 @@ int main(int argc, char** argv) {
             return 1;
         }
         const auto& cam = state.cam;
+        world_sphere_light light;
+        if (!world.world_light(light)) {
+            std::fprintf(stderr, "Invalid sphere light. Check uniform scaling and finite parameters.\n");
+            return 1;
+        }
         raster_stats draw_stats{};
         path_trace_profile profile{};
         if (!use_cuda) {
@@ -580,7 +569,7 @@ int main(int argc, char** argv) {
             const float aspect = static_cast<float>(width) / height;
             const auto projection = math3d::perspective(fov_y, aspect, 0.1f, 100.0f);
             const raster_frame frame_data{width, height, cam.view_matrix(), projection,
-                                          cam.position(), state.debug_mode};
+                                          cam.position(), state.debug_mode, light};
             if (!raster.draw(frame_data, world.objects(), draw_stats)) {
                 std::fprintf(stderr, "Raster render failed at %d x %d.\n", width, height);
                 exit_code = 1;
@@ -599,7 +588,7 @@ int main(int argc, char** argv) {
             };
             std::string error;
             auto* timing = action == frame_action::profile ? &profile : nullptr;
-            if (!tracer.update(request, timing, error)) {
+            if (!tracer.update(request, light, timing, error)) {
                 std::fprintf(stderr, "CUDA rendering failed: %s\n", error.c_str());
                 if (benchmark || smoke) return 1;
                 state.cuda_failed();
@@ -619,22 +608,24 @@ int main(int argc, char** argv) {
             // 两个后端先画双实例，再隐藏小模型重画，检查 CUDA 版本失效。
             const bool both = world.find(companion_id)->visible;
             const size_t instances = both ? 2 : 1;
-            if (!use_cuda && draw_stats.mesh_instances != instances) return 1;
+            const bool lit = world.find(lamp_id)->visible;
+            if (!use_cuda && (draw_stats.mesh_instances != instances || draw_stats.light_drawn != lit)) return 1;
             if (use_cuda) {
-                // 额外的 6 个图元来自地面两三角形、三个球和球形光源。
+                // 地面两个三角形、三个球，另加可选的发光球。
                 const size_t triangles = resources.find(nailong_mesh_id)->geometry.triangle_count();
-                if (tracer.shape_count() != instances * triangles + 6) return 1;
-                if (!both) return 0;
+                if (tracer.shape_count() != instances * triangles + 5 + lit) return 1;
+                if (!lit) return 0;
+                const auto target = both ? companion_id : lamp_id;
                 // 模拟用户切到下一实例，单纯选中不应让 CUDA 缓存失效。
                 const auto revision = world.revision();
                 input_frame pick{};
                 pick.keys_pressed[to_index(key_code::TAB)] = true;
                 editor.update(world, pick, dt);
-                if (editor.selected().selected_id() != companion_id || world.revision() != revision) return 1;
+                if (editor.selected().selected_id() != target || world.revision() != revision) return 1;
                 input_frame hide{};
                 hide.keys_pressed[to_index(key_code::H)] = true;
                 editor.update(world, hide, dt);
-                if (world.find(companion_id)->visible || world.revision() != revision + 1) return 1;
+                if (world.find(target)->visible || world.revision() != revision + 1) return 1;
                 state.mode = render_mode::rasterization;
                 continue;
             }

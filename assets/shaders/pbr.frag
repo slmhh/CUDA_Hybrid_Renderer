@@ -37,11 +37,11 @@ uniform float u_metallic;
 // 3：金属度
 uniform int u_debug_mode;
 
-// 从物体表面指向光源的世界空间方向
-uniform vec3 u_light_direction;
-
-// 方向光颜色及强度
-uniform vec3 u_light_color;
+// 球心、点光近似的辐射强度 I = πR²Le 和世界半径。
+uniform vec3 u_light_position;
+uniform vec3 u_light_intensity;
+uniform float u_light_radius;
+uniform bool u_emitter;
 
 // 环境光颜色及强度
 uniform vec3 u_ambient_color;
@@ -231,6 +231,10 @@ vec3 cook_torrance_brdf(
 }
 
 void main() {
+    if (u_emitter) {
+        out_color = vec4(u_base_color, 1.0);
+        return;
+    }
     // ================= 获取材质属性 =================
     // 每个通道独立回退，允许同一模型混用纯色和部分贴图材质。
     vec2 uv = vec2(v_uv.x, 1.0 - v_uv.y);
@@ -267,15 +271,13 @@ void main() {
         return;
     }
 
-    // 测试
-    // roughness = 0.3;
-    // metallic = 1.0;
-
     // N：表面单位法线
     vec3 N = normalize(v_world_normal);
 
     // L：表面指向光源的单位方向
-    vec3 L = normalize(u_light_direction);
+    vec3 delta = u_light_position - v_world_position;
+    float d2 = dot(delta, delta);
+    vec3 L = delta * inversesqrt(max(d2, 1e-12));
 
     // V：表面指向摄像机的单位方向
     vec3 V = normalize(
@@ -298,9 +300,9 @@ void main() {
 
     // ================= 直接光照 =================
 
-    // BRDF × 入射光强度 × 投影余弦
-    vec3 direct_light =
-        brdf * u_light_color * NdotL;
+    // 球外使用 I/d²；球内用 R² 限幅，避免中心奇点。关灯时 I 为零。
+    float safe_d2 = max(max(d2, u_light_radius * u_light_radius), 1e-12);
+    vec3 direct_light = brdf * u_light_intensity * (NdotL / safe_d2);
 
     // ================= 环境光 =================
 

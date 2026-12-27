@@ -20,64 +20,16 @@ class trace_scene {
     bool materials_ready_ = false;
     device_scene gpu_;
 
-    // 从世界变换矩阵提取单位球体的世界半径
-    static bool extract_sphere_radius(
-        const math3d::mat4& world,
-        float& radius
-    ){
-        const math3d::mat3 linear = math3d::linear_part(world);
-
-        const auto x = linear.column(0);
-        const auto y = linear.column(1);
-        const auto z = linear.column(2);
-       
-        const float sx = math3d::length(x);
-        const float sy = math3d::length(y);
-        const float sz = math3d::length(z);
-
-        if(!std::isfinite(sx) ||
-            !std::isfinite(sy) ||
-            !std::isfinite(sz) ||
-            sx <= 0.0f ||
-            sy <= 0.0f ||
-            sz <= 0.0f){
-            return false;
-        }
-
-        constexpr float epsilon = 1e-4f;
-
-        const float max_scale = std::max({sx,sy,sz});
-
-        if(std::fabs(sx - sy) > epsilon * max_scale ||
-            std::fabs(sx - sz) > epsilon * max_scale ||
-            std::fabs(sy - sz) > epsilon * max_scale){
-            return false;
-        }
-
-        const auto nx = x / sx;
-        const auto ny = y / sy;
-        const auto nz = z / sz;
-
-        if(std::fabs(math3d::dot(nx,ny)) > epsilon ||
-            std::fabs(math3d::dot(nx,nz)) > epsilon ||
-            std::fabs(math3d::dot(ny,nz)) > epsilon){
-            return false;
-        }
-        radius = sx;
-
-        return true;
-    }
-
 public:
     trace_scene(const mesh_library& resources,
-                const std::vector<scene_object>& objects,const sphere_light& light)
-        : resources_(resources),objects_(objects),light_(light){}
+                const std::vector<scene_object>& objects)
+        : resources_(resources),objects_(objects){}
 
     hittable_list view() const { return gpu_.view(); }
     const sphere_light& light() const { return light_; }
 
     // 模型移动时只重建世界空间几何和 BVH。纹理和材质在各次重建间复用。
-    bool rebuild(std::string& error_message){
+    bool rebuild(const world_sphere_light& source, std::string& error_message){
         if(!materials_ready_){
             if(!upload_obj_material_textures(resources_.materials(),textures_,error_message) ||
                 !convert_obj_materials(resources_.materials(),textures_,materials_,error_message)){
@@ -202,14 +154,13 @@ public:
 
         // ================= 添加球形面光源 =================
 
-        if(scene.add_sphere(
-            light_.center,
-            light_.radius,
-            make_emissive_lambertian(
-                color(0.0f,0.0f,0.0f),
-                light_.emission
-            )
-        ) < 0){
+        // 发光图元和 NEE 采样器必须使用同一组参数，关灯时同时移除二者。
+        const sphere_light next_light(
+            point3(source.center.x, source.center.y, source.center.z), source.radius,
+            color(source.emission.x, source.emission.y, source.emission.z));
+        if(source.enabled() && scene.add_sphere(
+            next_light.center, next_light.radius,
+            make_emissive_lambertian(color(0,0,0), next_light.emission)) < 0){
             error_message = "Invalid sphere light.";
             return false;
         }
@@ -223,6 +174,12 @@ public:
 
         // ================= 构建 BVH =================
 
+        // 全部隐藏时保留天空，空视图的求交循环会直接返回未命中。
+        if(scene.shapes().empty()){
+            gpu_.release();
+            light_ = {};
+            return true;
+        }
         if(!scene.build_acceleration()){
             error_message = "Failed to build CUDA BVH.";
             return false;
@@ -234,6 +191,7 @@ public:
             return false;
         }
 
+        light_ = next_light;
         std::printf(
             "CUDA scene rebuilt: %zu shapes,%zu BVH nodes\n",
             scene.shapes().size(),

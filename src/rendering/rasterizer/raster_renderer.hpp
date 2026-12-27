@@ -10,21 +10,19 @@
 #include <memory>
 #include <unordered_map>
 
-struct raster_lighting {
-    math3d::vec3 direction, color, ambient;
-};
-
 // 每帧传入的相机和模型状态，由应用层处理输入后计算。
 struct raster_frame {
     int width, height;
     math3d::mat4 view, projection;
     math3d::vec3 eye;
     int debug_mode;
+    world_sphere_light light;
 };
 
 struct raster_stats {
     std::size_t mesh_instances = 0;
     std::size_t triangles = 0;
+    bool light_drawn = false;
     unsigned draw_calls = 0;
 };
 
@@ -40,7 +38,7 @@ class raster_renderer {
     struct material_range { std::size_t first, count, slot; };
     struct uniforms {
         GLint model, view, projection, eye, debug;
-        GLint direction, light, ambient;
+        GLint light_position, light_intensity, light_radius, emitter, ambient;
         GLint mask, color, roughness, metallic;
         GLint base_map, rough_map, metal_map;
     } u_;
@@ -58,7 +56,7 @@ class raster_renderer {
 
 public:
     raster_renderer();
-    bool initialize(const std::string& shader_dir, const raster_lighting& lighting,
+    bool initialize(const std::string& shader_dir, const math3d::vec3& ambient,
                     const std::vector<obj_material>& materials);
     bool upload_mesh(mesh_id id, const std::vector<gl_vertex>& vertices,
                      const std::vector<unsigned int>& indices, const std::vector<int>& face_ids);

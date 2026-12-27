@@ -33,6 +33,55 @@ class scene{
             return insert_object(std::move(object));
         }
 
+        // 当前积分器只对一个球灯计算 NEE 和 MIS，拒绝第二盏灯。
+        object_id add_light(std::string name, const light_properties& light,
+                            const transform& local = transform{}){
+            if(!light.valid()) return invalid_object_id;
+            for(const auto& obj : objects_){
+                if(obj.is_light()) return invalid_object_id;
+            }
+            scene_object obj;
+            obj.name = std::move(name);
+            obj.type_ = object_type::light;
+            obj.light_ = light;
+            obj.local_transform_ = local;
+            return insert_object(std::move(obj));
+        }
+
+        bool set_light(object_id id, const light_properties& value){
+            auto* obj = find_mutable(id);
+            if(!obj || !obj->is_light() || !value.valid()) return false;
+            const auto& old = obj->light_;
+            if(old.type == value.type && same_vec3(old.color, value.color) &&
+               old.intensity == value.intensity && old.radius == value.radius) return true;
+            obj->light_ = value;
+            mark_scene_changed();
+            return true;
+        }
+
+        // 在世界矩阵更新后调用。非等比缩放与剪切会把球变成椭球。
+        bool world_light(world_sphere_light& result) const {
+            result = {};
+            for(const auto& obj : objects_){
+                if(!obj.is_light() || !obj.visible) continue;
+                const auto& light = obj.light();
+                const auto emission = light.color * light.intensity;
+                if(same_vec3(emission, {})) return true;
+                float scale = 0;
+                if(!obj.has_valid_normal_matrix() ||
+                   !extract_sphere_radius(obj.world_matrix(), scale)) return false;
+                const world_sphere_light candidate{obj.world_position(), light.radius * scale, emission};
+                const auto finite = [](const math3d::vec3& v){
+                    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+                };
+                if(!candidate.enabled() || !finite(candidate.center) ||
+                   !finite(candidate.point_intensity())) return false;
+                result = candidate;
+                break;
+            }
+            return true;
+        }
+
         object_id add_mesh(
             std::string name,
             mesh_id resource_id,

@@ -11,6 +11,7 @@ class object_controls {
     struct snapshot {
         transform local;
         bool visible;
+        light_properties light;
     };
     std::unordered_map<object_id, snapshot> initial_;
     object_id initial_selection_;
@@ -23,7 +24,7 @@ class object_controls {
 public:
     object_controls(const scene& world, object_id initial) : initial_selection_(initial) {
         for (const auto& obj : world.objects()) {
-            initial_.emplace(obj.id(), snapshot{obj.local_transform(), obj.visible});
+            initial_.emplace(obj.id(), snapshot{obj.local_transform(), obj.visible, obj.light()});
         }
         current_.select(world, initial);
     }
@@ -33,7 +34,9 @@ public:
     // 复位启动时存在的对象，跳过后来删除的对象。
     void reset(scene& world) {
         for (const auto& [id, saved] : initial_) {
-            if (!world.find(id)) continue;
+            const auto* obj = world.find(id);
+            if (!obj) continue;
+            if (obj->is_light()) world.set_light(id, saved.light);
             world.set_local_transform(id, saved.local);
             world.set_visible(id, saved.visible);
         }
@@ -60,6 +63,16 @@ public:
         auto axis = [&](K positive, K negative) {
             return frame.is_key_down(positive) - frame.is_key_down(negative);
         };
+        // 方括号每按一次改变半档。H 独立控制可见性，保持原亮度。
+        if (obj->is_light()) {
+            const int steps = frame.was_key_pressed(K::RIGHT_BRACKET) -
+                              frame.was_key_pressed(K::LEFT_BRACKET);
+            if (steps) {
+                auto light = obj->light();
+                light.intensity = std::clamp(light.intensity * std::exp2(0.5f * steps), 0.01f, 1024.0f);
+                world.set_light(id, light);
+            }
+        }
         const int x = axis(K::D, K::A), z = axis(K::S, K::W);
         const int yaw = axis(K::Q, K::E), zoom = axis(K::RIGHT, K::LEFT);
         if (dt <= 0 || !(x || z || yaw || zoom)) return;
@@ -67,7 +80,9 @@ public:
         transform t = obj->local_transform();
         t.position.x += x * 2.0f * dt;
         t.position.z += z * 2.0f * dt;
-        t.rotation.y += yaw * math3d::radians(90.0f) * dt;
+        // 均匀球灯旋转不改变照明，用 Q/E 调节高度。
+        if (obj->is_light()) t.position.y += yaw * 2.0f * dt;
+        else t.rotation.y += yaw * math3d::radians(90.0f) * dt;
         if (zoom) {
             // 每秒放大两倍或减半，各轴共用一个倍率，保留地面等对象的宽高比。
             const float size = extent(t.scale);

@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "solid_object.hpp"
+#include "light.hpp"
 #include "transform.hpp"
 
 // 场景对象的唯一标识符
@@ -16,7 +17,7 @@ inline constexpr object_id invalid_object_id = 0;
 // 多个场景实例可引用同一份网格资源，各自拥有独立的变换。
 using mesh_id = std::uint32_t;
 inline constexpr mesh_id invalid_mesh_id = 0;
-enum class object_type { solid, mesh };
+enum class object_type { solid, mesh, light };
 
 // 场景中的独立对象
 struct scene_object{
@@ -31,6 +32,8 @@ struct scene_object{
     object_type type() const noexcept { return type_; }
     bool is_mesh() const noexcept { return type_ == object_type::mesh; }
     bool is_solid() const noexcept { return type_ == object_type::solid; }
+    bool is_light() const noexcept { return type_ == object_type::light; }
+    const light_properties& light() const noexcept { return light_; }
     mesh_id mesh_resource() const noexcept { return mesh_id_; }
     object_id parent_id() const noexcept {
         return parent_id_;
@@ -62,6 +65,7 @@ struct scene_object{
     }
     private:
         object_type type_ = object_type::solid;
+        light_properties light_{};
         mesh_id mesh_id_ = invalid_mesh_id;
         object_id id_ = invalid_object_id;
         object_id parent_id_ = invalid_object_id;

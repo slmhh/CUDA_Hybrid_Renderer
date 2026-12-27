@@ -19,8 +19,8 @@ class path_trace_session {
 
 public:
     path_trace_session(const mesh_library& resources,
-                       const std::vector<scene_object>& objects,const sphere_light& light)
-        : scene_(resources,objects,light){}
+                       const std::vector<scene_object>& objects)
+        : scene_(resources,objects){}
 
     const gl_image_texture& image() const {
         return presenter_.image();
@@ -34,7 +34,7 @@ public:
     }
 
     // 返回失败时由应用层恢复 Benchmark 设置并切换回光栅化
-    bool update(const trace_request& request,
+    bool update(const trace_request& request, const world_sphere_light& light,
                 path_trace_profile* profile,std::string& error){
         error.clear();
         const auto action = cache_.decide(request,profile != nullptr);
@@ -43,7 +43,7 @@ public:
         }
         cache_.invalidate_image();
         if(action == trace_action::rebuild){
-            if(!scene_.rebuild(error)){
+            if(!scene_.rebuild(light,error)){
                 cache_.invalidate_scene();
                 error = "Scene rebuild: " + error;
                 return false;
