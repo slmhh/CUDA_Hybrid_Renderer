@@ -18,13 +18,14 @@ class path_trace_session {
     double start_ = 0.0;
 
 public:
-    path_trace_session(const obj_mesh_data& mesh_data,const std::vector<obj_material>& materials,
-                       const std::vector<solid_object>& objects,const sphere_light& light)
-        : scene_(mesh_data,materials,objects,light){}
+    path_trace_session(const mesh_library& resources,
+                       const std::vector<scene_object>& objects,const sphere_light& light)
+        : scene_(resources,objects,light){}
 
     const gl_image_texture& image() const {
         return presenter_.image();
     }
+    int shape_count() const { return scene_.view().count; }
     void invalidate_image(){
         cache_.invalidate_image();
     }
@@ -33,20 +34,28 @@ public:
     }
 
     // 返回失败时由应用层恢复 Benchmark 设置并切换回光栅化
-    bool update(const math3d::mat4& model,const trace_request& request,
+    bool update(const trace_request& request,
                 path_trace_profile* profile,std::string& error){
         error.clear();
-        const auto action = cache_.decide(model,request,profile != nullptr);
+        const auto action = cache_.decide(request,profile != nullptr);
         if(action == trace_action::reuse){
             return true;
         }
         cache_.invalidate_image();
         if(action == trace_action::rebuild){
-            if(!scene_.rebuild(model,error)){
+            if(!scene_.rebuild(error)){
+                cache_.invalidate_scene();
                 error = "Scene rebuild: " + error;
                 return false;
             }
-            cache_.scene_uploaded(model);
+            cache_.scene_uploaded(request.scene_revision);
+
+            std::printf(
+                "CUDA scene revision uploaded: %llu\n",
+                static_cast<unsigned long long>(
+                    request.scene_revision
+                )
+            );
         }
         if(profile){
             *profile = {};

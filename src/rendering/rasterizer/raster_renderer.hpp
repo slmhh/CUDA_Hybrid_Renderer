@@ -4,9 +4,11 @@
 #include "gl_mesh.hpp"
 #include "gl_program.hpp"
 #include "gl_texture_2d.hpp"
-#include "../../scene/solid_object.hpp"
+#include "../../scene/scene_object.hpp"
 #include "../../loading/obj_loader.hpp"
 #include <vector>
+#include <memory>
+#include <unordered_map>
 
 struct raster_lighting {
     math3d::vec3 direction, color, ambient;
@@ -15,17 +17,18 @@ struct raster_lighting {
 // 每帧传入的相机和模型状态，由应用层处理输入后计算。
 struct raster_frame {
     int width, height;
-    math3d::mat4 model, view, projection;
+    math3d::mat4 view, projection;
     math3d::vec3 eye;
     int debug_mode;
 };
 
 struct raster_stats {
+    std::size_t mesh_instances = 0;
     std::size_t triangles = 0;
     unsigned draw_calls = 0;
 };
 
-// 持有一个导入模型、共享的地面和球体网格，以及离屏 HDR 目标。
+// 按资源 ID 持有导入网格、共享的地面和球体网格，以及离屏 HDR 目标。
 // 创建和析构时需要有效的 GL 上下文，initialize 成功后才能绘制。
 class raster_renderer {
     struct material_slot {
@@ -43,17 +46,23 @@ class raster_renderer {
     } u_;
     gl_program program_;
     gl_hdr_framebuffer target_;
-    gl_mesh model_, ground_, sphere_;
+    struct uploaded_mesh {
+        gl_mesh geometry;
+        std::vector<material_range> ranges;
+        uploaded_mesh(const std::vector<gl_vertex>& v, const std::vector<unsigned int>& i)
+            : geometry(v.data(),v.size(),i.data(),i.size()) {}
+    };
+    gl_mesh ground_, sphere_;
     std::vector<material_slot> slots_;
-    std::vector<material_range> ranges_;
+    std::unordered_map<mesh_id, std::unique_ptr<uploaded_mesh>> meshes_;
 
 public:
-    raster_renderer(const std::vector<gl_vertex>& vertices,
-                    const std::vector<unsigned int>& indices);
+    raster_renderer();
     bool initialize(const std::string& shader_dir, const raster_lighting& lighting,
-                    const std::vector<obj_material>& materials, const std::vector<int>& face_ids);
-    bool draw(const raster_frame& frame, const std::vector<solid_object>& objects,
-              raster_stats& stats);
+                    const std::vector<obj_material>& materials);
+    bool upload_mesh(mesh_id id, const std::vector<gl_vertex>& vertices,
+                     const std::vector<unsigned int>& indices, const std::vector<int>& face_ids);
+    bool draw(const raster_frame& frame, const std::vector<scene_object>& objects,raster_stats& stats);
     // 只在当前渲染目标存活时借用，交给显示阶段采样。
     GLuint color_texture() const { return target_.color_texture(); }
 };

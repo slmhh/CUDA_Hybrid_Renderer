@@ -11,20 +11,12 @@ namespace {
     }
 }
 
-raster_renderer::raster_renderer(const std::vector<gl_vertex>& vertices,
-                                 const std::vector<unsigned int>& indices)
-    : model_(vertices.data(),vertices.size(),indices.data(),indices.size()),
-      ground_(make_gl_plane()),sphere_(make_gl_uv_sphere()){}
+raster_renderer::raster_renderer()
+    : ground_(make_gl_plane()),sphere_(make_gl_uv_sphere()){}
 
 bool raster_renderer::initialize(const std::string& shader_dir,
                                  const raster_lighting& lighting,
-                                 const std::vector<obj_material>& materials,
-                                 const std::vector<int>& face_ids){
-    if(glGetError() != GL_NO_ERROR || face_ids.size() != model_.triangle_count()){
-        std::fprintf(stderr,"Mesh upload failed or material count mismatch.\n");
-        return false;
-    }
-
+                                 const std::vector<obj_material>& materials){
     // 每个 MTL 材质占一个槽位，最后一个留给没有 usemtl 的三角形。
     std::vector<material_slot> slots(materials.size() + 1);
     for(std::size_t i = 0;i < materials.size();i++){
@@ -42,18 +34,6 @@ bool raster_renderer::initialize(const std::string& shader_dir,
             std::fprintf(stderr,"Texture upload failed for material %zu\n",i);
             return false;
         }
-    }
-
-    // 保持原面顺序，只合并连续的同材质三角形
-    std::vector<material_range> ranges;
-    for(std::size_t face = 0;face < face_ids.size();++face){
-        const int id = face_ids[face];
-        const auto slot = id >= 0 && static_cast<std::size_t>(id) < materials.size()
-            ? static_cast<std::size_t>(id) : materials.size();
-        if(ranges.empty() || ranges.back().slot != slot){
-            ranges.push_back({3 * face,0,slot});
-        }
-        ranges.back().count += 3;
     }
 
     if(!program_.load(shader_dir + "/pbr.vert",shader_dir + "/pbr.frag",{
@@ -76,12 +56,40 @@ bool raster_renderer::initialize(const std::string& shader_dir,
     set_vec(u_.ambient,lighting.ambient);
     glUseProgram(0);
     slots_ = std::move(slots);
-    ranges_ = std::move(ranges);
     return glGetError() == GL_NO_ERROR;
 }
 
-bool raster_renderer::draw(const raster_frame& frame,const std::vector<solid_object>& objects,
-                           raster_stats& stats){
+bool raster_renderer::upload_mesh(mesh_id id, const std::vector<gl_vertex>& vertices,
+                                  const std::vector<unsigned int>& indices,
+                                  const std::vector<int>& face_ids){
+    if(!id || meshes_.count(id) || slots_.empty() || vertices.empty() ||
+       indices.empty() || indices.size() % 3 || face_ids.size() != indices.size() / 3){
+        return false;
+    }
+    auto resource = std::make_unique<uploaded_mesh>(vertices,indices);
+    if(glGetError() != GL_NO_ERROR) return false;
+    // 保持原面顺序，只合并连续的同材质三角形
+    std::vector<material_range> ranges;
+    for(std::size_t face = 0;face < face_ids.size();++face){
+        const int material_id = face_ids[face];
+        const auto slot = material_id >= 0 && static_cast<std::size_t>(material_id) < slots_.size() - 1
+            ? static_cast<std::size_t>(material_id) : slots_.size() - 1;
+        if(ranges.empty() || ranges.back().slot != slot){
+            ranges.push_back({3 * face,0,slot});
+        }
+        ranges.back().count += 3;
+    }
+
+    resource->ranges = std::move(ranges);
+    meshes_.emplace(id,std::move(resource));
+    return true;
+}
+
+bool raster_renderer::draw(
+    const raster_frame& frame,
+    const std::vector<scene_object>& objects,
+    raster_stats& stats
+){
     stats = {};
     if(!program_.id() || !target_.resize(frame.width,frame.height)){
         return false;
@@ -97,40 +105,63 @@ bool raster_renderer::draw(const raster_frame& frame,const std::vector<solid_obj
     glUseProgram(program_.id());
     glUniform1i(u_.debug,frame.debug_mode);
     set_vec(u_.eye,frame.eye);
-    set_matrix(u_.model,frame.model);
     set_matrix(u_.view,frame.view);
     set_matrix(u_.projection,frame.projection);
 
-    for(const auto& range : ranges_){
-        const auto& slot = slots_[range.slot];
-        int mask = 0;
-        for(int unit = 0;unit < 3;unit++){
-            const auto texture = slot.maps[unit].id();
-            glActiveTexture(GL_TEXTURE0 + unit);
-            glBindTexture(GL_TEXTURE_2D,texture);
-            if(texture){
-                mask |= 1 << unit;
-            }
+    // 每个实例只切换世界矩阵，共用对应资源的 VAO、VBO、EBO 和材质。
+    for(const auto& object : objects){
+        if(!object.is_mesh() || !object.is_renderable()) continue;
+        const auto it = meshes_.find(object.mesh_resource());
+        if(it == meshes_.end()){
+            std::fprintf(stderr,"Unknown mesh resource: %s\n",object.name.c_str());
+            gl_hdr_framebuffer::unbind();
+            return false;
         }
-        glUniform1i(u_.mask,mask);
-        glUniform3fv(u_.color,1,slot.color.data());
-        glUniform1f(u_.roughness,slot.roughness);
-        glUniform1f(u_.metallic,slot.metallic);
-        model_.draw_range(range.first,range.count);
-        stats.triangles += range.count / 3;
-        stats.draw_calls++;
+        const auto& resource = *it->second;
+        ++stats.mesh_instances;
+        set_matrix(u_.model,object.world_matrix());
+        for(const auto& range : resource.ranges){
+            const auto& slot = slots_[range.slot];
+            int mask = 0;
+            for(int unit = 0;unit < 3;unit++){
+                const auto texture = slot.maps[unit].id();
+                glActiveTexture(GL_TEXTURE0 + unit);
+                glBindTexture(GL_TEXTURE_2D,texture);
+                if(texture){
+                    mask |= 1 << unit;
+                }
+            }
+            glUniform1i(u_.mask,mask);
+            glUniform3fv(u_.color,1,slot.color.data());
+            glUniform1f(u_.roughness,slot.roughness);
+            glUniform1f(u_.metallic,slot.metallic);
+            resource.geometry.draw_range(range.first,range.count);
+            stats.triangles += range.count / 3;
+            stats.draw_calls++;
+        }
     }
     glActiveTexture(GL_TEXTURE0);
     glUniform1i(u_.mask,0);
-    for(const auto& obj : objects){
-        const gl_mesh& geometry = obj.type == solid_type::plane ? ground_ : sphere_;
-        set_matrix(u_.model,math3d::translate(obj.position) * math3d::scale(obj.scale));
-        set_vec(u_.color,obj.base_color);
-        glUniform1f(u_.roughness,obj.roughness);
-        glUniform1f(u_.metallic,obj.metallic);
+    for(const scene_object& object : objects){
+        if(!object.is_solid() || !object.is_renderable()){
+            continue;
+        }
+
+        const solid_properties& solid = object.solid;
+
+        const gl_mesh& geometry = solid.type == solid_type::plane ? ground_ : sphere_;
+
+        set_matrix(u_.model,object.world_matrix());
+        set_vec(u_.color,solid.base_color);
+
+        glUniform1f(u_.roughness,solid.roughness);
+        glUniform1f(u_.metallic,solid.metallic);
+
         geometry.draw();
+
         stats.triangles += geometry.triangle_count();
-        stats.draw_calls++;
+
+        ++stats.draw_calls;
     }
     gl_hdr_framebuffer::unbind();
     return true;

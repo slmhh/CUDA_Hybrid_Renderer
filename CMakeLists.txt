@@ -85,6 +85,10 @@ if(BUILD_TESTING)
         test_transform_dirty.cpp
         test_normal_matrix.cpp
         test_normal_cache.cpp
+        test_scene_revision.cpp
+        test_mesh_object.cpp
+        test_mesh_library.cu
+        test_selection.cpp
         test_material.cu
         test_aabb.cu
         test_bvh.cu

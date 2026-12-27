@@ -20,6 +20,8 @@ enum class key_code : size_t {
     M,
     P,
     B,
+    TAB,
+    H,
     NUM_0,
     NUM_1,
     NUM_2,

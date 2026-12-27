@@ -31,10 +31,6 @@ struct app_state {
     bool tone_mapping_enabled = true;
     int debug_mode = 0;
 
-    math3d::vec3 model_position{0,0,0};
-    float model_rotation_y = 0.0f;
-    float model_scale = 1.0f;  // 等比例缩放，保持网格法线变换的前提
-
     explicit app_state(const orbit_camera& initial) : initial_camera(initial),cam(initial){}
 
     bool use_cuda() const {
@@ -51,14 +47,6 @@ struct app_state {
             "Cook-Torrance GGX","Base Color","Roughness","Metallic"
         };
         return names[debug_mode];
-    }
-
-    math3d::mat4 model_matrix(float ground_y) const {
-        return math3d::translate(model_position)
-             * math3d::translate({0,ground_y,0})
-             * math3d::rotate_y(model_rotation_y)
-             * math3d::scale({model_scale,model_scale,model_scale})
-             * math3d::translate({0,-ground_y,0});
     }
 
     // 只消费输入快照，不访问 GLFW。平移使用逻辑窗口高度，测试使用实际像素尺寸
@@ -188,37 +176,11 @@ private:
         }
         if(frame.was_key_pressed(key_code::R)){
             cam = initial_camera;
-            exposure_ev = model_rotation_y = 0.0f;
+            exposure_ev = 0.0f;
             tone_mapping_enabled = true;
-            model_position = {0,0,0};
-            model_scale = 1.0f;
             return;
         }
 
-        const float step = 2.0f * dt;
-        const float angle = math3d::radians(90.0f) * dt;
-        if(down(key_code::A)){
-            model_position.x -= step;
-        }
-        if(down(key_code::D)){
-            model_position.x += step;
-        }
-        if(down(key_code::W)){
-            model_position.z -= step;
-        }
-        if(down(key_code::S)){
-            model_position.z += step;
-        }
-        if(down(key_code::Q)){
-            model_rotation_y += angle;
-        }
-        if(down(key_code::E)){
-            model_rotation_y -= angle;
-        }
-        const int direction = down(key_code::RIGHT) - down(key_code::LEFT);
-        if(direction){
-            model_scale = std::clamp(model_scale * std::exp2(direction * dt),0.1f,5.0f);
-        }
         // 忽略刚按下鼠标的那一帧，防止按下前的光标位移导致相机跳变
         const float dx = static_cast<float>(frame.cursor_dx);
         const float dy = static_cast<float>(frame.cursor_dy);

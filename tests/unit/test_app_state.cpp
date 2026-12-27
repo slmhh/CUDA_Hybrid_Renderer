@@ -51,12 +51,8 @@ int main() {
     press(K::NUM_2); press(K::NUM_4); press(K::NUM_6);
     press(K::V); press(K::T); hold(K::UP);
     CHECK(!s.vsync_enabled && !s.tone_mapping_enabled && s.exposure_ev > 0);
-    hold(K::DOWN); hold(K::A); hold(K::W); hold(K::Q); hold(K::RIGHT);
-    CHECK(s.exposure_ev == 0 && s.model_position.x < 0 && s.model_position.z < 0);
-    CHECK(s.model_rotation_y > 0 && s.model_scale > 1);
-    hold(K::D); hold(K::S); hold(K::E); hold(K::LEFT);
-    CHECK(s.model_position.x == 0 && s.model_position.z == 0 && s.model_rotation_y == 0);
-    CHECK(std::abs(s.model_scale - 1) < 1e-5f);
+    hold(K::DOWN);
+    CHECK(s.exposure_ev == 0);
 
     const auto eye = s.cam.position();
     mouse = {};
@@ -76,8 +72,8 @@ int main() {
     mouse.scroll_dy = 1;
     tick(mouse);
     CHECK(math3d::length(s.cam.position() - s.cam.target()) < distance);
-    hold(K::W); hold(K::RIGHT); press(K::R);
-    CHECK(s.cam.position().x == eye.x && s.model_scale == 1 && s.model_position.z == 0);
+    press(K::R);
+    CHECK(s.cam.position().x == eye.x);
     CHECK(s.tone_mapping_enabled && !s.vsync_enabled && s.use_cuda());
 
     // 使用非默认设置，确保取消和失败时真正恢复用户快照。
@@ -85,8 +81,8 @@ int main() {
         return !s.benchmarking() && q.spp == 16 && q.max_depth == 7 && q.resolution_scale == 0.75f;
     };
     CHECK(press(K::B) == A::profile && s.benchmarking());
-    press(K::M); press(K::V); hold(K::A); press(K::NUM_2);
-    CHECK(s.use_cuda() && !s.vsync_enabled && s.model_position.x == 0 && q.spp == 1);
+    press(K::M); press(K::V); hold(K::UP); press(K::NUM_2);
+    CHECK(s.use_cuda() && !s.vsync_enabled && s.exposure_ev == 0 && q.spp == 1);
     CHECK(press(K::B) == A::cancelled && restored() && !s.vsync_enabled);
     press(K::V); press(K::B);
     CHECK(!s.vsync_enabled && tick({}, 800) == A::cancelled && restored() && s.vsync_enabled);

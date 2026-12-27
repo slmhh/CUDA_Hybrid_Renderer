@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <cstdint>
 #include <unordered_map>
 
 struct transform_update_stats{
@@ -26,12 +27,33 @@ class scene{
         ){
             scene_object object;
 
-            object.id_ = next_id_++;
             object.name = std::move(name);
             object.local_transform_ = local_transform;
             object.solid = solid;
+            return insert_object(std::move(object));
+        }
 
-            const object_id id = object.id_;
+        object_id add_mesh(
+            std::string name,
+            mesh_id resource_id,
+            const transform& local_transform = transform{}
+        ){
+            if(resource_id == invalid_mesh_id){
+                return invalid_object_id;
+            }
+            scene_object object;
+            object.name = std::move(name);
+            object.type_ = object_type::mesh;
+            object.mesh_id_ = resource_id;
+            object.local_transform_ = local_transform;
+            return insert_object(std::move(object));
+        }
+
+    private:
+        // 统一维护对象索引、层级缓存和场景版本。
+        object_id insert_object(scene_object object){
+            const object_id id = next_id_++;
+            object.id_ = id;
             const std::size_t index = objects_.size();
             objects_.push_back(std::move(object));
 
@@ -43,16 +65,10 @@ class scene{
                 throw;
             }
             mark_hierarchy_dirty();
+            mark_scene_changed();
             return id;
         }
-
-        scene_object* find(object_id id){
-            auto it = id_to_index_.find(id);
-            if(it == id_to_index_.end()){
-                return nullptr;
-            }
-            return &objects_[it->second];
-        }
+    public:
         const scene_object* find(object_id id) const {
             auto it = id_to_index_.find(id);
             if(it == id_to_index_.end()){
@@ -60,11 +76,11 @@ class scene{
             }
             return &objects_[it->second];
         }
-                bool set_parent(
+        bool set_parent(
             object_id child_id,
             object_id parent_id
         ){
-            scene_object* child = find(child_id);
+            scene_object* child = find_mutable(child_id);
             if(child == nullptr){
                 return false;
             }
@@ -78,6 +94,7 @@ class scene{
             if(parent_id == invalid_object_id){
                 child->parent_id_ = invalid_object_id;
                 mark_hierarchy_dirty();
+                mark_scene_changed();
                 return true;
             }
 
@@ -90,6 +107,7 @@ class scene{
             }
             child->parent_id_ = parent_id;
             mark_hierarchy_dirty();
+            mark_scene_changed();
             return true;
         }
 
@@ -167,6 +185,7 @@ class scene{
 
             if(last_update_stats_.visited_nodes != n){
                 mark_hierarchy_dirty();
+                mark_scene_changed();
                 return false;
             }
 
@@ -201,6 +220,7 @@ class scene{
             id_to_index_.erase(it);
 
             mark_hierarchy_dirty();
+            mark_scene_changed();
             return true;
         }
         const transform_update_stats& last_update_stats() const noexcept {
@@ -208,6 +228,9 @@ class scene{
         }
         const std::vector<scene_object>& objects() const {
             return objects_;
+        }
+        std::uint64_t revision() const noexcept {
+            return revision_;
         }
         std::size_t size() const {
             return objects_.size();
@@ -219,7 +242,7 @@ class scene{
             object_id id,
             const transform& value
         ){
-            scene_object* object = find(id);
+            scene_object* object = find_mutable(id);
 
             if(object == nullptr){
                 return false;
@@ -239,7 +262,7 @@ class scene{
             object_id id,
             const math3d::vec3& position
         ){
-            scene_object* object = find(id);
+            scene_object* object = find_mutable(id);
 
             if(object == nullptr){
                 return false;
@@ -260,7 +283,7 @@ class scene{
             object_id id,
             const math3d::vec3& rotation
         ){
-            scene_object* object = find(id);
+            scene_object* object = find_mutable(id);
 
             if(object == nullptr){
                 return false;
@@ -281,7 +304,7 @@ class scene{
             object_id id,
             const math3d::vec3& scale
         ){
-            scene_object* object = find(id);
+            scene_object* object = find_mutable(id);
 
             if(object == nullptr){
                 return false;
@@ -297,10 +320,75 @@ class scene{
             mark_transform_dirty(*object);
             return true;
         }
+
+        // 设置对象是否参与渲染
+        bool set_visible(object_id id,bool visible){
+            scene_object* object = find_mutable(id);
+
+            if(object == nullptr){
+                return false;
+            }
+
+            if(object->visible == visible){
+                return true;
+            }
+
+            object->visible = visible;
+
+            mark_scene_changed();
+
+            return true;
+        }
+
+        // 修改基本几何体的 PBR 材质参数
+        bool set_material(
+            object_id id,
+            const math3d::vec3& base_color,
+            float roughness,
+            float metallic
+        ){
+            scene_object* object = find_mutable(id);
+
+            if(object == nullptr || !object->is_solid()){
+                return false;
+            }
+
+            solid_properties& solid = object->solid;
+
+            if(same_vec3(solid.base_color, base_color) &&
+                solid.roughness == roughness &&
+                solid.metallic == metallic){
+                return true;
+            }
+
+            solid.base_color = base_color;
+            solid.roughness = roughness;
+            solid.metallic = metallic;
+
+            mark_scene_changed();
+
+            return true;
+        }
+
+        // 修改对象名称
+        bool rename(
+            object_id id,
+            std::string name
+        ){
+            scene_object* object = find_mutable(id);
+            if(object == nullptr){
+                return false;
+            }
+
+            object->name = std::move(name);
+            return true;
+        }
+
     private:
         std::vector<scene_object> objects_;
         std::unordered_map<object_id,std::size_t> id_to_index_;
         object_id next_id_ = 1;
+        std::uint64_t revision_ = 0;
 
         std::vector<std::size_t> first_child_;
         std::vector<std::size_t> next_sibling_;
@@ -378,6 +466,7 @@ class scene{
         void mark_transform_dirty(scene_object& object) noexcept {
             object.local_dirty_ = true;
             transforms_dirty_ = true;
+            mark_scene_changed();
         }
         static bool same_vec3(
             const math3d::vec3& a,
@@ -406,5 +495,17 @@ class scene{
                 object.normal_matrix_.reset();
                 last_update_stats_.normal_failed++;
             }
+        }
+        // 标记场景内容发生变化
+        void mark_scene_changed() noexcept {
+            revision_++;
+        }
+
+        scene_object* find_mutable(object_id id){
+            const auto it = id_to_index_.find(id);
+            if(it == id_to_index_.end()){
+                return nullptr;
+            }
+            return &objects_[it->second];
         }
 };

@@ -7,6 +7,8 @@
 #include "../../src/core/math3d.hpp"
 #include "../../src/core/orbit_camera.hpp"
 #include "../../src/core/frame_stats.hpp"
+#include "../../src/scene/scene.hpp"
+#include "../../src/editor/object_controls.hpp"
 
 #include "../../src/platform/gl_window.hpp"
 #include "../../src/rendering/rasterizer/raster_renderer.hpp"
@@ -27,7 +29,7 @@
 // 窗口标题区分显示帧率和 CUDA 实际分辨率。
 static void update_title(GLFWwindow* window, const app_state& state, const frame_stats& stats,
                          const raster_stats& draw_stats, const gl_image_texture& cuda_image,
-                         int current_fb_width, int current_fb_height) {
+                         int current_fb_width, int current_fb_height, const scene_object* selected) {
     char title[512] = {};
 
     // CUDA 模式显示路径追踪参数
@@ -97,7 +99,12 @@ static void update_title(GLFWwindow* window, const app_state& state, const frame
         );
     }
     // 更新 GLFW 窗口标题
-    glfwSetWindowTitle(window, title);
+    std::string caption = "Selected: ";
+    caption += selected ? selected->name : "None";
+    if (selected && !selected->visible) caption += " (hidden)";
+    caption += " | ";
+    caption += title;
+    glfwSetWindowTitle(window, caption.c_str());
 }
 
 // 将共享的 CPU 网格转换为光栅化顶点。
@@ -142,8 +149,6 @@ static bool load_gl_obj(
     float target_height,
     float floor_height,
     float yaw_degrees,
-    std::vector<gl_vertex>& vertices,
-    std::vector<unsigned int>& indices,
     obj_mesh_source& source,
     obj_mesh_data& converted
 ){
@@ -190,24 +195,122 @@ static bool load_gl_obj(
         return false;
     }
 
-    // CPU Mesh -> OpenGL 顶点格式
-    convert_to_gl_mesh_data(
-        converted.geometry,
-        vertices,
-        indices
-    );
-
-    std::printf(
-        "OpenGL Mesh loaded:\n"
-        "Vertices: %zu\n"
-        "Indices: %zu\n"
-        "Triangles: %zu\n",
-        vertices.size(),
-        indices.size(),
-        indices.size() / 3
-    );
-
     return true;
+}
+
+// 创建奶龙示例中的基本几何体
+// 场景配置保留在示例层
+static void create_basic_objects(
+    scene& world,
+    float ground_y
+){
+    // ================= 灰色地面 =================
+
+    {
+        solid_properties ground;
+
+        ground.type = solid_type::plane;
+
+        ground.base_color = {
+            0.45f, 0.48f, 0.52f
+        };
+
+        ground.roughness = 0.85f;
+        ground.metallic = 0.0f;
+
+        transform t;
+
+        t.position = {
+            0.0f, ground_y, 0.0f
+        };
+
+        t.scale = {
+            8.0f, 1.0f, 8.0f
+        };
+
+        world.add_solid("Ground", ground, t);
+    }
+
+    // ================= 左侧银色金属球 =================
+
+    {
+        solid_properties sphere;
+
+        sphere.type = solid_type::sphere;
+
+        sphere.base_color = {
+            0.72f, 0.82f, 0.95f
+        };
+
+        sphere.roughness = 0.30f;
+        sphere.metallic = 1.0f;
+
+        transform t;
+
+        t.position = {
+            -2.25f, -0.60f, 0.0f
+        };
+
+        t.scale = {
+            0.45f, 0.45f, 0.45f
+        };
+
+        world.add_solid("Silver Sphere", sphere, t);
+    }
+
+    // ================= 前方绿色球 =================
+
+    {
+        solid_properties sphere;
+
+        sphere.type = solid_type::sphere;
+
+        sphere.base_color = {
+            0.22f, 0.65f, 0.30f
+        };
+
+        sphere.roughness = 0.90f;
+        sphere.metallic = 0.0f;
+
+        transform t;
+
+        t.position = {
+            0.0f, -0.68f, 2.0f
+        };
+
+        t.scale = {
+            0.37f, 0.37f, 0.37f
+        };
+
+        world.add_solid("Green Sphere", sphere, t);
+    }
+
+    // ================= 右侧红色光滑球 =================
+
+    {
+        solid_properties sphere;
+
+        sphere.type = solid_type::sphere;
+
+        sphere.base_color = {
+            0.90f, 0.20f, 0.08f
+        };
+
+        sphere.roughness = 0.18f;
+        sphere.metallic = 0.0f;
+
+        transform t;
+
+        t.position = {
+            2.10f, -0.72f, 0.20f
+        };
+
+        t.scale = {
+            0.33f, 0.33f, 0.33f
+        };
+
+        world.add_solid("Red Sphere", sphere, t);
+    }
 }
 
 int main(int argc, char** argv) {
@@ -289,8 +392,7 @@ int main(int argc, char** argv) {
 
     // ================= 加载模型数据 =================
 
-    std::vector<gl_vertex> vertices;
-    std::vector<unsigned int> indices;
+    mesh_library resources;
 
     // 两个渲染后端共享的 CPU 模型数据
     obj_mesh_source source;
@@ -301,10 +403,8 @@ int main(int argc, char** argv) {
     if (!load_gl_obj(
         obj_path,
         1.8f,
-        ground_y,
+        0.0f, // 脚底作为局部原点，地面高度只在场景变换中应用一次。
         34.0f,
-        vertices,
-        indices,
         source,
         converted
     )) {
@@ -313,13 +413,27 @@ int main(int argc, char** argv) {
 
     // GL 资源随窗口存活，初始化时一次性加载着色器、材质及 uniform 位置。
     const std::string shader_dir = "../../assets/shaders";
-    raster_renderer raster(vertices, indices);
+    const mesh_id nailong_mesh_id = resources.add(std::move(converted), std::move(source.materials));
+    if (!nailong_mesh_id) return 1;
+    raster_renderer raster;
     post_process_pass post;
     if (!raster.initialize(shader_dir, {light_direction, light_color, ambient_color},
-                           source.materials, converted.triangle_material_ids) ||
+                           resources.materials()) ||
         !post.initialize(shader_dir)) {
         std::fprintf(stderr, "Failed to initialize rendering passes.\n");
         return 1;
+    }
+    // 只在加载时转换并上传，每个实例通过 mesh_id 复用 GPU 数据。
+    for (size_t i = 0; i < resources.size(); ++i) {
+        const auto id = static_cast<mesh_id>(i + 1);
+        const auto& resource = *resources.find(id);
+        std::vector<gl_vertex> vertices;
+        std::vector<unsigned int> indices;
+        convert_to_gl_mesh_data(resource.geometry, vertices, indices);
+        if (!raster.upload_mesh(id, vertices, indices, resource.triangle_material_ids)) {
+            std::fprintf(stderr, "Mesh upload failed.\n");
+            return 1;
+        }
     }
     int exit_code = 0;
 
@@ -331,50 +445,63 @@ int main(int argc, char** argv) {
     );
 
     // OpenGL 和 CUDA 共用的场景物体参数
-    const std::vector<solid_object> solid_objects = {
+    // 创建 CPU 场景
+    scene world;
 
-        // 灰色地面
-        {
-            solid_type::plane,
-            {0.0f, ground_y, 0.0f},
-            {8.0f, 1.0f, 8.0f},
-            {0.45f, 0.48f, 0.52f},
-            0.85f,
-            0.0f
-        },
+    // 添加地面与三个球体
+    create_basic_objects(world, ground_y);
 
-        // 左侧银色金属球
-        {
-            solid_type::sphere,
-            {-2.25f, -0.60f, 0.0f},
-            {0.45f, 0.45f, 0.45f},
-            {0.72f, 0.82f, 0.95f},
-            0.30f,
-            1.0f
-        },
+    transform nailong_transform;
+    nailong_transform.position = {0.0f, ground_y, 0.0f};
+    const object_id nailong_id = world.add_mesh("Nailong", nailong_mesh_id, nailong_transform);
+    if (nailong_id == invalid_object_id) return 1;
 
-        // 前方绿色球
-        {
-            solid_type::sphere,
-            {0.0f, -0.68f, 2.0f},
-            {0.37f, 0.37f, 0.37f},
-            {0.22f, 0.65f, 0.30f},
-            0.90f,
-            0.0f
-        },
+    // 第二个实例独立落地，主模型的键盘控制不影响它。
+    transform companion;
+    companion.position = {1.05f, ground_y, -0.65f};
+    companion.rotation.y = math3d::radians(-25.0f);
+    companion.scale = {0.60f, 0.60f, 0.60f};
+    const auto companion_id = world.add_mesh("Nailong Mini", nailong_mesh_id, companion);
+    if (!companion_id) return 1;
 
-        // 右侧红色光滑球
-        {
-            solid_type::sphere,
-            {2.10f, -0.72f, 0.20f},
-            {0.33f, 0.33f, 0.33f},
-            {0.90f, 0.20f, 0.08f},
-            0.18f,
-            0.0f
-        }
-    };
+    object_controls editor(world, nailong_id);
+    bool refresh_title = true;
 
-    path_trace_session tracer(converted, source.materials, solid_objects, area_light);
+    // 首次构建场景树，更新世界矩阵与法线矩阵
+    if (!world.update_world_transforms()) {
+
+        std::fprintf(
+            stderr,
+            "Failed to update scene transforms.\n"
+        );
+
+        return 1;
+    }
+
+    // 输出场景初始化统计
+    const auto& transform_stats =
+        world.last_update_stats();
+
+    std::printf(
+        "Scene initialized: %zu objects\n",
+        world.size()
+    );
+
+    std::printf(
+        "World matrices computed: %zu\n",
+        transform_stats.world_recomputed
+    );
+
+    std::printf(
+        "Normal matrices computed: %zu\n",
+        transform_stats.normal_recomputed
+    );
+
+    path_trace_session tracer(
+        resources,
+        world.objects(),
+        area_light
+    );
     const auto& cuda_image = tracer.image();
     double last_time = glfwGetTime();
     frame_stats stats(last_time);
@@ -427,7 +554,24 @@ int main(int argc, char** argv) {
         }
 
         const bool use_cuda = state.use_cuda();
-        const auto model = state.model_matrix(ground_y);
+        // 计时期间冻结编辑，避免场景变化影响性能样本。
+        if (!state.benchmarking() && !benchmark && !smoke) {
+            editor.update(world, frame, dt);
+            refresh_title = refresh_title || old_mode != state.mode ||
+                frame.was_key_pressed(key_code::TAB) || frame.was_key_pressed(key_code::H) ||
+                frame.was_key_pressed(key_code::R);
+        }
+        // 更新当前场景的变换
+        // 场景静止时通过 Dirty Flag 直接返回
+        if (!world.update_world_transforms()) {
+
+            std::fprintf(
+                stderr,
+                "Scene transform update failed.\n"
+            );
+
+            return 1;
+        }
         const auto& cam = state.cam;
         raster_stats draw_stats{};
         path_trace_profile profile{};
@@ -435,19 +579,27 @@ int main(int argc, char** argv) {
             // 仅光栅化需要 View 和 Projection，路径追踪直接使用世界空间相机。
             const float aspect = static_cast<float>(width) / height;
             const auto projection = math3d::perspective(fov_y, aspect, 0.1f, 100.0f);
-            const raster_frame frame_data{width, height, model, cam.view_matrix(), projection,
+            const raster_frame frame_data{width, height, cam.view_matrix(), projection,
                                           cam.position(), state.debug_mode};
-            if (!raster.draw(frame_data, solid_objects, draw_stats)) {
+            if (!raster.draw(frame_data, world.objects(), draw_stats)) {
                 std::fprintf(stderr, "Raster render failed at %d x %d.\n", width, height);
                 exit_code = 1;
                 break;
             }
-        } else {
-            const trace_request request{cam.position(), cam.target(), fov_degrees,
-                                        width, height, state.cuda_settings};
+        }
+        else {
+            const trace_request request{
+                cam.position(),
+                cam.target(),
+                fov_degrees,
+                width,
+                height,
+                state.cuda_settings,
+                world.revision()
+            };
             std::string error;
             auto* timing = action == frame_action::profile ? &profile : nullptr;
-            if (!tracer.update(model, request, timing, error)) {
+            if (!tracer.update(request, timing, error)) {
                 std::fprintf(stderr, "CUDA rendering failed: %s\n", error.c_str());
                 if (benchmark || smoke) return 1;
                 state.cuda_failed();
@@ -464,7 +616,28 @@ int main(int argc, char** argv) {
         if ((benchmark || smoke) && glGetError() != GL_NO_ERROR) return 1;
         glfwSwapBuffers(window);
         if (smoke) {
-            if (use_cuda) return 0;
+            // 两个后端先画双实例，再隐藏小模型重画，检查 CUDA 版本失效。
+            const bool both = world.find(companion_id)->visible;
+            const size_t instances = both ? 2 : 1;
+            if (!use_cuda && draw_stats.mesh_instances != instances) return 1;
+            if (use_cuda) {
+                // 额外的 6 个图元来自地面两三角形、三个球和球形光源。
+                const size_t triangles = resources.find(nailong_mesh_id)->geometry.triangle_count();
+                if (tracer.shape_count() != instances * triangles + 6) return 1;
+                if (!both) return 0;
+                // 模拟用户切到下一实例，单纯选中不应让 CUDA 缓存失效。
+                const auto revision = world.revision();
+                input_frame pick{};
+                pick.keys_pressed[to_index(key_code::TAB)] = true;
+                editor.update(world, pick, dt);
+                if (editor.selected().selected_id() != companion_id || world.revision() != revision) return 1;
+                input_frame hide{};
+                hide.keys_pressed[to_index(key_code::H)] = true;
+                editor.update(world, hide, dt);
+                if (world.find(companion_id)->visible || world.revision() != revision + 1) return 1;
+                state.mode = render_mode::rasterization;
+                continue;
+            }
             state.mode = render_mode::path_tracing;
             continue;
         }
@@ -492,8 +665,11 @@ int main(int argc, char** argv) {
             print_profile(profile, state.cuda_settings, cuda_image.width(), cuda_image.height(),
                           state.vsync_enabled);
         }
-        if (stats.update(glfwGetTime()))
-            update_title(window, state, stats, draw_stats, cuda_image, width, height);
+        if (stats.update(glfwGetTime()) || refresh_title) {
+            update_title(window, state, stats, draw_stats, cuda_image, width, height,
+                         editor.selected().selected_object(world));
+            refresh_title = false;
+        }
     }
     return (benchmark || smoke) ? 1 : exit_code;
 }

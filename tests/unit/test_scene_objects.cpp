@@ -43,14 +43,14 @@ int main() {
     CHECK(id1 != invalid_object_id);
 
     // 测试查找对象
-    scene_object* object = world.find(id1);
+    const scene_object* object = world.find(id1);
 
     CHECK(object != nullptr);
     CHECK(object->name == "Sphere A");
     CHECK(object->visible);
 
     // 测试修改对象
-    object->visible = false;
+    CHECK(world.set_visible(id1, false));
     CHECK(world.set_position(id1, {5.0f, 0.0f, 0.0f}));
 
     CHECK(!world.find(id1)->visible);

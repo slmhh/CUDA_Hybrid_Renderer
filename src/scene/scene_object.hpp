@@ -13,6 +13,11 @@ using object_id = std::uint64_t;
 // 0 表示无效对象，例如编辑器没有选中任何对象
 inline constexpr object_id invalid_object_id = 0;
 
+// 多个场景实例可引用同一份网格资源，各自拥有独立的变换。
+using mesh_id = std::uint32_t;
+inline constexpr mesh_id invalid_mesh_id = 0;
+enum class object_type { solid, mesh };
+
 // 场景中的独立对象
 struct scene_object{
     friend class scene;
@@ -23,6 +28,10 @@ struct scene_object{
     object_id id() const noexcept {
         return id_;
     }
+    object_type type() const noexcept { return type_; }
+    bool is_mesh() const noexcept { return type_ == object_type::mesh; }
+    bool is_solid() const noexcept { return type_ == object_type::solid; }
+    mesh_id mesh_resource() const noexcept { return mesh_id_; }
     object_id parent_id() const noexcept {
         return parent_id_;
     }
@@ -41,6 +50,9 @@ struct scene_object{
     bool has_valid_normal_matrix() const noexcept {
         return normal_matrix_.has_value();
     }
+    bool is_renderable() const noexcept {
+        return visible && has_valid_normal_matrix();
+    }
     math3d::vec3 world_position() const noexcept {
         return math3d::vec3(
             world_matrix_.at(0,3),
@@ -49,6 +61,8 @@ struct scene_object{
         );
     }
     private:
+        object_type type_ = object_type::solid;
+        mesh_id mesh_id_ = invalid_mesh_id;
         object_id id_ = invalid_object_id;
         object_id parent_id_ = invalid_object_id;
         math3d::mat4 world_matrix_ = math3d::mat4::identity();
