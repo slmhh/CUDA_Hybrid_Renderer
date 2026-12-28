@@ -90,3 +90,4 @@ public:
     const auto& materials() const noexcept { return materials_; }
     size_t size() const noexcept { return meshes_.size(); }
 };
+

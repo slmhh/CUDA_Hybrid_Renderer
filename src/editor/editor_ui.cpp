@@ -1,6 +1,7 @@
 #include "editor_ui.hpp"
 #include "selection.hpp"
 #include "hierarchy_panel.hpp"
+#include "inspector_panel.hpp"
 #include "../core/app_state.hpp"
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
@@ -61,6 +62,7 @@ void editor_ui::prepare(input_frame& input, app_state& state, scene& world, sele
     if (visible_) {
         draw_hierarchy_panel(world, current);
         const auto* selected = current.selected_object(world);
+        draw_inspector_panel(world, selected);
         ImGui::SetNextWindowPos({16,16}, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({284,228}, ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Hybrid Renderer", nullptr, ImGuiWindowFlags_NoResize)) {

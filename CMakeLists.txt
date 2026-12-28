@@ -45,7 +45,10 @@ add_library(imgui STATIC
     ${imgui_dir}/backends/imgui_impl_opengl3.cpp)
 target_include_directories(imgui PUBLIC ${imgui_dir})
 target_link_libraries(imgui PRIVATE glfw OpenGL::GL ${CMAKE_DL_LIBS})
-add_library(editor_ui STATIC src/editor/editor_ui.cpp src/editor/hierarchy_panel.cpp)
+add_library(editor_ui STATIC
+    src/editor/editor_ui.cpp
+    src/editor/hierarchy_panel.cpp
+    src/editor/inspector_panel.cpp)
 target_link_libraries(editor_ui PRIVATE imgui)
 add_library(gl_passes STATIC
     src/rendering/rasterizer/raster_renderer.cpp

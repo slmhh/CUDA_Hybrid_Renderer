@@ -10,7 +10,96 @@
     std::fprintf(stderr, "Line %d failed: %s\n", __LINE__, #expr); return 1; \
 } } while (false)
 
+static int test_inspector() {
+    input events;
+    gl_window window;
+    std::string error;
+    CHECK(window.open(1280,720,"Inspector",error,false));
+    events.attach(window.get());
+    editor_ui ui;
+    CHECK(ui.initialize(window.get()));
+    app_state state;
+    scene world;
+    const auto a = world.add_mesh("A",1);
+    const auto b = world.add_mesh("B",1);
+    const auto sphere = world.add_solid("Ball",{});
+    const auto lamp = world.add_light("Lamp",{});
+    selection current;
+    CHECK(current.select(world,a));
+    auto& io = ImGui::GetIO();
+    auto tick = [&] {
+        input_frame frame{};
+        ui.prepare(frame,state,world,current);
+    };
+    tick();
+    tick();
+    auto drag = [&](float x, float y, float dx = 0) {
+        io.AddMousePosEvent(x,y);
+        tick();
+        io.AddMouseButtonEvent(0,true);
+        tick();
+        if (dx) {
+            io.AddMousePosEvent(x+dx,y);
+            tick();
+        }
+        io.AddMouseButtonEvent(0,false);
+        tick();
+    };
+    // 右侧面板默认宽 340，标题栏下第一行是名称，后续各项按默认行高排列。
+    const float left = io.DisplaySize.x - 16 - 340 + ImGui::GetStyle().WindowPadding.x;
+    const float step = ImGui::GetFrameHeightWithSpacing();
+    const float name_y = 16 + ImGui::GetFrameHeight()*1.5f + ImGui::GetStyle().WindowPadding.y;
+    const auto rev = world.revision();
+    drag(left+35,name_y);
+    io.AddInputCharactersUTF8("long_object_name_123");
+    tick();
+    CHECK(world.find(a)->name.find("long_object_name_123") != std::string::npos);
+    CHECK(world.revision() == rev);
+    drag(left+9,name_y+step);
+    CHECK(!world.find(a)->visible && world.find(b)->visible);
+    drag(left+30,name_y+3*step,20);
+    CHECK(world.find(a)->local_transform().position.x > 0);
+    drag(left+30,name_y+4*step,20);
+    CHECK(std::abs(world.find(a)->local_transform().rotation.x - math3d::radians(10)) < 0.001f);
+    const float color_y = name_y + 7*step + ImGui::GetTextLineHeightWithSpacing();
+    drag(left+9,color_y);
+    CHECK(world.materials().get(a).base_color.has_value());
+    drag(left+9,color_y+step);
+    drag(left+75,color_y+step);
+    CHECK(world.materials().get(a).roughness.value_or(1.f) < 0.5f);
+    drag(left+9,color_y+2*step);
+    CHECK(world.materials().get(a).metallic.has_value() && world.materials().get(b).empty());
+    drag(left+130,color_y+3*step);
+    CHECK(world.materials().get(a).empty());
+    CHECK(current.select(world,sphere));
+    tick();
+    drag(left+35,name_y+5*step,20);
+    const auto s = world.find(sphere)->local_transform().scale;
+    CHECK(s.x > 1 && s.x == s.y && s.y == s.z);
+    CHECK(current.select(world,b));
+    tick();
+    // 同一行连续点击不同位置，避免 ImGui 把第二次拖动解释成双击输入。
+    drag(left+12,name_y+5*step,20);
+    CHECK(world.find(b)->local_transform().scale.x > 1);
+    CHECK(world.set_scale(b,{1,1,1}) && world.set_parent(sphere,b));
+    tick();
+    drag(left+48,name_y+5*step,20);
+    CHECK(world.find(b)->local_transform().scale.x == 1);
+    float radius = 0;
+    CHECK(extract_sphere_radius(world.find(sphere)->world_matrix(),radius));
+    CHECK(current.select(world,lamp));
+    tick();
+    drag(left+35,name_y+8*step,20);
+    drag(left+35,name_y+9*step,20);
+    CHECK(world.find(lamp)->light().intensity > 4 && world.find(lamp)->light().radius > 0.6f);
+    CHECK(world.remove(lamp));
+    tick();
+    CHECK(!current.valid(world) && ui.draw() && glGetError() == GL_NO_ERROR);
+    return 0;
+}
+
 int main() {
+    CHECK(test_inspector() == 0);
     input events;
     gl_window window;
     std::string error;
