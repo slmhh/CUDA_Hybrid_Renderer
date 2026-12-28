@@ -452,8 +452,11 @@ int main(int argc, char** argv) {
 
         const bool prepare_ui = !benchmark && !state.benchmarking() && width > 0 && height > 0;
         if (prepare_ui) {
-            const auto* selected = editor.selected().selected_object(world);
-            ui.prepare(frame, state, selected ? selected->name.c_str() : nullptr);
+            const auto previous = editor.selected().selected_id();
+            const auto revision = world.revision();
+            ui.prepare(frame, state, world, editor.selected());
+            refresh_title = refresh_title || previous != editor.selected().selected_id() ||
+                            revision != world.revision();
         }
         const auto old_mode = state.mode;
         const bool old_vsync = state.vsync_enabled;

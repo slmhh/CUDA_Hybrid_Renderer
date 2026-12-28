@@ -1,4 +1,6 @@
 #include "editor_ui.hpp"
+#include "selection.hpp"
+#include "hierarchy_panel.hpp"
 #include "../core/app_state.hpp"
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
@@ -39,7 +41,7 @@ editor_ui::~editor_ui() {
     ImGui::DestroyContext();
 }
 
-void editor_ui::prepare(input_frame& input, app_state& state, const char* selection) {
+void editor_ui::prepare(input_frame& input, app_state& state, scene& world, selection& current) {
     if (!ready_) return;
     if (input.was_key_pressed(key_code::F1)) visible_ = !visible_;
     ImGui_ImplOpenGL3_NewFrame();
@@ -57,11 +59,13 @@ void editor_ui::prepare(input_frame& input, app_state& state, const char* select
         input.keys_pressed.fill(false);
     }
     if (visible_) {
+        draw_hierarchy_panel(world, current);
+        const auto* selected = current.selected_object(world);
         ImGui::SetNextWindowPos({16,16}, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({284,228}, ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Hybrid Renderer", nullptr, ImGuiWindowFlags_NoResize)) {
             ImGui::TextColored({0.4f,0.9f,0.8f,1}, "%s", state.mode_name());
-            ImGui::Text("Selected: %s", selection ? selection : "None");
+            ImGui::Text("Selected: %s", selected ? selected->name.c_str() : "None");
             // 复用 M 键的状态切换逻辑，保持标题和统计同步。
             if (ImGui::Button(state.use_cuda() ? "Switch to OpenGL" : "Switch to CUDA", {-1, 0}))
                 input.keys_pressed[to_index(key_code::M)] = true;

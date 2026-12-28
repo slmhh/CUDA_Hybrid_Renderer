@@ -30,6 +30,7 @@ public:
         current_.select(world, initial);
     }
 
+    selection& selected() { return current_; }
     const selection& selected() const { return current_; }
 
     // 复位启动时存在的对象，跳过后来删除的对象。

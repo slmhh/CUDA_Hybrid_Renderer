@@ -99,6 +99,26 @@ int main() {
     // 当前父链为 C、D、E
     CHECK(!world.set_parent(c, e));
 
+    // 折叠 D 后跳过 E，另一个根节点 B 仍然可见。
+    std::vector<object_id> rows;
+    std::vector<std::size_t> depths;
+    const auto revision = world.revision();
+    CHECK(world.visit_hierarchy([&](const scene_object& obj, std::size_t depth, bool children) {
+        rows.push_back(obj.id());
+        depths.push_back(depth);
+        return children && obj.id() != d;
+    }));
+    CHECK((rows == std::vector<object_id>{b,c,d}));
+    CHECK((depths == std::vector<std::size_t>{0,0,1}));
+    CHECK(world.revision() == revision);
+    CHECK(world.set_parent(b,c));
+    rows.clear();
+    CHECK(world.visit_hierarchy([&](const scene_object& obj, std::size_t, bool) {
+        rows.push_back(obj.id());
+        return true;
+    }));
+    CHECK((rows == std::vector<object_id>{c,b,d,e}));
+
     std::printf("Scene hierarchy tests passed.\n");
 
     return 0;

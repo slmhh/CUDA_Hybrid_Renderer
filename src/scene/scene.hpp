@@ -186,6 +186,34 @@ class scene{
             return set_parent(child_id,invalid_object_id);
         }
 
+        // 先序 DFS。回调返回 false 表示折叠该子树，遍历期间不要增删或换父节点。
+        template<class Visitor>
+        bool visit_hierarchy(Visitor&& visit){
+            if(hierarchy_dirty_ && !update_world_transforms()) return false;
+            const auto n = objects_.size();
+            for(auto root : roots_){
+                auto index = root;
+                std::size_t depth = 0;
+                while(true){
+                    const scene_object& obj = objects_[index];
+                    const auto child = first_child_[index];
+                    if(visit(obj,depth,child != n) && child != n){
+                        index = child;
+                        ++depth;
+                        continue;
+                    }
+                    // 沿父链回溯到第一个还有兄弟的节点，避免深树递归爆栈。
+                    while(index != root && next_sibling_[index] == n){
+                        index = id_to_index_.at(objects_[index].parent_id_);
+                        --depth;
+                    }
+                    if(index == root) break;
+                    index = next_sibling_[index];
+                }
+            }
+            return true;
+        }
+
         bool update_world_transforms(){
             last_update_stats_ = {};
 
