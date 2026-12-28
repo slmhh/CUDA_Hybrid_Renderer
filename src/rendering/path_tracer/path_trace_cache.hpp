@@ -12,6 +12,7 @@ struct trace_request {
 
 enum class trace_action {
     rebuild,
+    update_materials,
     render,
     reuse
 };
@@ -21,6 +22,7 @@ class path_trace_cache {
     bool scene_ready_ = false;
     bool image_ready_ = false;
     std::uint64_t uploaded_scene_revision_ = 0;
+    std::uint64_t uploaded_geometry_revision_ = 0;
     trace_request image_{};
 
     static bool same_point(const math3d::vec3& a, const math3d::vec3& b){
@@ -35,8 +37,12 @@ public:
     ) const {
         // ================= 第一层：场景缓存 =================
         if(!scene_ready_ ||
-            uploaded_scene_revision_ != request.frame.scene_revision){
+            uploaded_geometry_revision_ != request.frame.geometry_revision){
             return trace_action::rebuild;
+        }
+
+        if(uploaded_scene_revision_ != request.frame.scene_revision){
+            return trace_action::update_materials;
         }
 
         // ================= 第二层：图像缓存 =================
@@ -66,9 +72,10 @@ public:
     }
 
     // 场景上传成功后提交
-    void scene_uploaded(std::uint64_t scene_revision){
+    void scene_uploaded(const scene_frame& frame){
         scene_ready_ = true;
-        uploaded_scene_revision_ = scene_revision;
+        uploaded_scene_revision_ = frame.scene_revision;
+        uploaded_geometry_revision_ = frame.geometry_revision;
 
         invalidate_image();
     }

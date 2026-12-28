@@ -167,6 +167,12 @@ bool input::map_key(int glfw_key,key_code& out){
         case GLFW_KEY_TAB:      out = key_code::TAB;    return true;
         case GLFW_KEY_Z:        out = key_code::Z;      return true;
         case GLFW_KEY_X:        out = key_code::X;      return true;
+        case GLFW_KEY_C:        out = key_code::C;      return true;
+        case GLFW_KEY_J:        out = key_code::J;      return true;
+        case GLFW_KEY_K:        out = key_code::K;      return true;
+        case GLFW_KEY_N:        out = key_code::N;      return true;
+        case GLFW_KEY_L:        out = key_code::L;      return true;
+        case GLFW_KEY_U:        out = key_code::U;      return true;
         case GLFW_KEY_H:        out = key_code::H;      return true;
         case GLFW_KEY_LEFT_BRACKET:  out = key_code::LEFT_BRACKET;  return true;
         case GLFW_KEY_RIGHT_BRACKET: out = key_code::RIGHT_BRACKET; return true;

@@ -16,7 +16,7 @@ int main() {
 
     check("cold start", cache.decide(q), action::rebuild);
     check("retry scene", cache.decide(q), action::rebuild);
-    cache.scene_uploaded(q.frame.scene_revision);
+    cache.scene_uploaded(q.frame);
     check("first frame", cache.decide(q), action::render);
     cache.image_uploaded(q);
     check("still", cache.decide(q), action::reuse);
@@ -53,10 +53,19 @@ int main() {
         action::reuse
     );
 
+    ++q.frame.scene_revision;
+    check("material only", cache.decide(q), action::update_materials);
+    check("retry material upload", cache.decide(q), action::update_materials);
+    cache.scene_uploaded(q.frame);
+    check("material invalidates image", cache.decide(q), action::render);
+    cache.image_uploaded(q);
+    check("reuse after edit", cache.decide(q), action::reuse);
+
     // CPU 场景发生变化
     auto next_scene = q;
 
     ++next_scene.frame.scene_revision;
+    ++next_scene.frame.geometry_revision;
 
     check(
         "scene revision changed",
@@ -72,7 +81,7 @@ int main() {
     );
 
     // 模拟上传成功
-    cache.scene_uploaded(next_scene.frame.scene_revision);
+    cache.scene_uploaded(next_scene.frame);
 
     // GPU 场景已更新，但旧图像必须失效
     check(

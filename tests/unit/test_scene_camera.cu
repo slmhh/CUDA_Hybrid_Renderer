@@ -48,7 +48,7 @@ int main() {
     CHECK(aligned(f.camera,cam,320,180));
 
     path_trace_cache cache;
-    cache.scene_uploaded(version);
+    cache.scene_uploaded(f);
     cache.image_uploaded({f,{}});
     control.rotate(50,20);
     control.pan(40,20,721);

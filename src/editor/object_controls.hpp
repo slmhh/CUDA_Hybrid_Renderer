@@ -6,12 +6,13 @@
 #include <cmath>
 #include <unordered_map>
 
-// 键盘编辑只修改 Scene 中的局部变换。初始快照仅用于复位和缩放限幅。
+// 键盘编辑通过 Scene 修改对象属性。初始快照仅用于复位和缩放限幅。
 class object_controls {
     struct snapshot {
         transform local;
         bool visible;
         light_properties light;
+        material_override material;
     };
     std::unordered_map<object_id, snapshot> initial_;
     object_id initial_selection_;
@@ -24,7 +25,7 @@ class object_controls {
 public:
     object_controls(const scene& world, object_id initial) : initial_selection_(initial) {
         for (const auto& obj : world.objects()) {
-            initial_.emplace(obj.id(), snapshot{obj.local_transform(), obj.visible, obj.light()});
+            initial_.emplace(obj.id(), snapshot{obj.local_transform(), obj.visible, obj.light(), world.materials().get(obj.id())});
         }
         current_.select(world, initial);
     }
@@ -37,6 +38,7 @@ public:
             const auto* obj = world.find(id);
             if (!obj) continue;
             if (obj->is_light()) world.set_light(id, saved.light);
+            else world.set_material_override(id, saved.material);
             world.set_local_transform(id, saved.local);
             world.set_visible(id, saved.visible);
         }
@@ -71,6 +73,28 @@ public:
                 auto light = obj->light();
                 light.intensity = std::clamp(light.intensity * std::exp2(0.5f * steps), 0.01f, 1024.0f);
                 world.set_light(id, light);
+            }
+        }
+        else {
+            const int rough = frame.was_key_pressed(K::K) - frame.was_key_pressed(K::J);
+            const int metal = frame.was_key_pressed(K::L) - frame.was_key_pressed(K::N);
+            if (frame.was_key_pressed(K::U)) {
+                world.set_material_override(id, {});
+            } else if (rough || metal || frame.was_key_pressed(K::C)) {
+                auto edit = world.materials().get(id);
+                // 贴图没有唯一标量。首次调节以 0.5 为起点，实体使用自身参数。
+                auto step = [](float value, int delta) {
+                    return std::clamp(value + 0.1f * delta, 0.0f, 1.0f);
+                };
+                if (rough) edit.roughness = step(edit.roughness.value_or(
+                    obj->is_mesh() ? 0.5f : obj->solid.roughness), rough);
+                if (metal) edit.metallic = step(edit.metallic.value_or(
+                    obj->is_mesh() ? 0.5f : obj->solid.metallic), metal);
+                if (frame.was_key_pressed(K::C)) {
+                    if (edit.base_color) edit.base_color.reset();
+                    else edit.base_color = math3d::vec3(0.12f,0.45f,0.95f);
+                }
+                world.set_material_override(id, edit);
             }
         }
         const int x = axis(K::D, K::A), z = axis(K::S, K::W);

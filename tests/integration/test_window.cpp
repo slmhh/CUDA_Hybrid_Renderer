@@ -73,7 +73,7 @@ int main() {
             scene_frame frame{};
             CHECK(world.prepare_frame(64,48,frame));
             raster_stats stats;
-            CHECK(raster.draw({frame,0},world.objects(),stats) && stats.draw_calls == 2);
+            CHECK(raster.draw({frame,0},world,stats) && stats.draw_calls == 2);
             GLint ids[3]{};
             for(int unit = 0; unit < 3; ++unit){
                 glActiveTexture(GL_TEXTURE0 + unit);

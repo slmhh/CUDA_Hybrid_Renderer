@@ -80,4 +80,6 @@ struct scene_frame {
     world_sphere_light light;
     math3d::vec3 raster_ambient;
     std::uint64_t scene_revision = 0;
+    // 几何或灯光变化时递增，单独编辑材质不影响 BVH。
+    std::uint64_t geometry_revision = 0;
 };

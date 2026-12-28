@@ -1,6 +1,6 @@
 #pragma once
 
-#include "scene_object.hpp"
+#include "material_library.hpp"
 #include "scene_camera.hpp"
 
 #include <cstddef>
@@ -37,6 +37,7 @@ class scene{
                 return false;
             next.raster_ambient = raster_ambient_;
             next.scene_revision = revision();
+            next.geometry_revision = geometry_revision_;
             out = next;
             return true;
         }
@@ -288,6 +289,7 @@ class scene{
 
             objects_.pop_back();
             id_to_index_.erase(it);
+            materials_.overrides_.erase(id);
 
             mark_hierarchy_dirty();
             mark_scene_changed();
@@ -411,6 +413,19 @@ class scene{
         }
 
         // 修改基本几何体的 PBR 材质参数
+        const material_library& materials() const { return materials_; }
+
+        // 保留原始材质，清除覆盖后可以重新使用各个面的贴图。
+        bool set_material_override(object_id id, material_override value){
+            const auto* obj = find(id);
+            if(!obj || obj->is_light() || !value.valid()) return false;
+            if(materials_.get(id) == value) return true;
+            if(value.empty()) materials_.overrides_.erase(id);
+            else materials_.overrides_.insert_or_assign(id,value);
+            ++revision_;
+            return true;
+        }
+
         bool set_material(
             object_id id,
             const math3d::vec3& base_color,
@@ -434,8 +449,7 @@ class scene{
             solid.base_color = base_color;
             solid.roughness = roughness;
             solid.metallic = metallic;
-
-            mark_scene_changed();
+            ++revision_;
 
             return true;
         }
@@ -458,6 +472,8 @@ class scene{
         std::vector<scene_object> objects_;
         std::unordered_map<object_id,std::size_t> id_to_index_;
         object_id next_id_ = 1;
+        material_library materials_;
+        std::uint64_t geometry_revision_ = 0;
         std::uint64_t revision_ = 0;
 
         std::vector<std::size_t> first_child_;
@@ -569,6 +585,7 @@ class scene{
         // 标记场景内容发生变化
         void mark_scene_changed() noexcept {
             revision_++;
+            ++geometry_revision_;
         }
 
         scene_object* find_mutable(object_id id){

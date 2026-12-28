@@ -29,6 +29,15 @@ public:
         *this = device_scene{};
     }
 
+    // 仅替换同样数量的材质，确保图元保存的下标继续有效。
+    bool update_materials(const std::vector<material>& values, std::string& error){
+        if(values.size() != materials_.size()){
+            error = "Material slot count changed.";
+            return false;
+        }
+        return values.empty() || materials_.upload(values.data(),values.size(),error);
+    }
+
     bool upload(const scene_builder& scene, std::string& error){
         if(!scene.ready()){
             error = "Scene is empty or BVH needs rebuilding.";

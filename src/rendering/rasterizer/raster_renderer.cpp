@@ -96,7 +96,7 @@ bool raster_renderer::upload_mesh(mesh_id id, const std::vector<gl_vertex>& vert
 
 bool raster_renderer::draw(
     const raster_frame& frame,
-    const std::vector<scene_object>& objects,
+    const scene& world,
     raster_stats& stats
 ){
     stats = {};
@@ -125,7 +125,7 @@ bool raster_renderer::draw(
     set_matrix(u_.projection,camera.projection());
 
     // 每个实例只切换世界矩阵，共用对应资源的 VAO、VBO、EBO 和材质。
-    for(const auto& object : objects){
+    for(const auto& object : world.objects()){
         if(!object.is_mesh() || !object.is_renderable()) continue;
         const auto it = meshes_.find(object.mesh_resource());
         if(it == meshes_.end()){
@@ -136,8 +136,17 @@ bool raster_renderer::draw(
         const auto& resource = *it->second;
         ++stats.mesh_instances;
         set_matrix(u_.model,object.world_matrix());
+        const auto edit = world.materials().get(object.id());
         for(const auto& range : resource.ranges){
-            const auto& slot = slots_[range.slot];
+            // 只覆盖本次绘制使用的副本，保留未编辑通道的纹理。
+            auto slot = slots_[range.slot];
+            if(edit.base_color){
+                const auto& rgb = *edit.base_color;
+                slot.color = {rgb.x,rgb.y,rgb.z};
+                slot.maps[0] = 0;
+            }
+            if(edit.roughness){ slot.roughness = *edit.roughness; slot.maps[1] = 0; }
+            if(edit.metallic){ slot.metallic = *edit.metallic; slot.maps[2] = 0; }
             int mask = 0;
             for(int unit = 0;unit < 3;unit++){
                 const auto texture = slot.maps[unit];
@@ -158,12 +167,16 @@ bool raster_renderer::draw(
     }
     glActiveTexture(GL_TEXTURE0);
     glUniform1i(u_.mask,0);
-    for(const scene_object& object : objects){
+    for(const scene_object& object : world.objects()){
         if(!object.is_solid() || !object.is_renderable()){
             continue;
         }
 
-        const solid_properties& solid = object.solid;
+        auto solid = object.solid;
+        const auto edit = world.materials().get(object.id());
+        solid.base_color = edit.base_color.value_or(solid.base_color);
+        solid.roughness = edit.roughness.value_or(solid.roughness);
+        solid.metallic = edit.metallic.value_or(solid.metallic);
 
         const gl_mesh& geometry = solid.type == solid_type::plane ? ground_ : sphere_;
 

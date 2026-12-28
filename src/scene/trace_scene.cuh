@@ -2,7 +2,7 @@
 
 #include "scene_transform.cuh"
 #include "scene_builder.cuh"
-#include "scene_object.hpp"
+#include "scene.hpp"
 #include "mesh_library.cuh"
 #include "../loading/material_converter.cuh"
 #include "../gpu/cuda/device_scene.cuh"
@@ -13,20 +13,65 @@
 // gpu_ 最后声明，确保材质借用的显存比场景活得更久。
 class trace_scene {
     const mesh_library& resources_;
-    const std::vector<scene_object>& objects_;
+    const scene& world_;
     sphere_light light_;
     obj_material_texture_set textures_{0};
     std::vector<material> materials_;
     bool materials_ready_ = false;
+    // BVH 构建会重排图元。绑定只记录稳定的对象 ID 和材质槽，不依赖图元顺序。
+    struct binding { object_id owner; int source; int slot; };
+    std::vector<binding> bindings_;
+    std::vector<material> table_;
     device_scene gpu_;
+
+    material resolve(const scene_object& obj, int source) const {
+        // 每次从原材质开始，撤销覆盖时能恢复贴图指针。
+        material mat = source >= 0 ? materials_[source] : make_pbr_material(color(0.8f,0.8f,0.8f));
+        if(source < 0) mat.roughness = 0.6f;
+        if(obj.is_solid()){
+            const auto& rgb = obj.solid.base_color;
+            mat.albedo = color(rgb.x,rgb.y,rgb.z);
+            mat.roughness = obj.solid.roughness;
+            mat.metallic = obj.solid.metallic;
+        }
+        const auto edit = world_.materials().get(obj.id());
+        if(edit.base_color){
+            const auto& rgb = *edit.base_color;
+            mat.albedo = color(rgb.x,rgb.y,rgb.z);
+            mat.use_image_texture = false;
+            mat.image_pixels = nullptr;
+        }
+        if(edit.roughness){
+            mat.roughness = *edit.roughness;
+            mat.roughness_pixels = nullptr;
+        }
+        if(edit.metallic){
+            mat.metallic = *edit.metallic;
+            mat.metallic_pixels = nullptr;
+        }
+        return mat;
+    }
 
 public:
     trace_scene(const mesh_library& resources,
-                const std::vector<scene_object>& objects)
-        : resources_(resources),objects_(objects){}
+                const scene& world)
+        : resources_(resources),world_(world){}
 
     hittable_list view() const { return gpu_.view(); }
     const sphere_light& light() const { return light_; }
+
+    // 只遍历材质槽。发光球没有编辑绑定，保留原值。
+    bool update_materials(std::string& error){
+        for(const auto& b : bindings_){
+            const auto* obj = world_.find(b.owner);
+            if(!obj){
+                error = "Missing material owner.";
+                return false;
+            }
+            table_[b.slot] = resolve(*obj,b.source);
+        }
+        return gpu_.update_materials(table_,error);
+    }
 
     // 模型移动时只重建世界空间几何和 BVH。纹理和材质在各次重建间复用。
     bool rebuild(const world_sphere_light& source, std::string& error_message){
@@ -45,19 +90,16 @@ public:
 
         scene_builder scene;
 
-        // 按照 OBJ 材质顺序注册
-        for(const material& mat : materials_){
-            scene.add_material(mat);
-        }
-
-        // 没有指定材质的三角形使用默认材质
-        const int default_material = scene.add_material(
-            make_lambertian(color(0.8f,0.8f,0.8f))
-        );
+        std::vector<binding> bindings;
+        auto register_slot = [&](const scene_object& obj, int source){
+            const int slot = scene.add_material(resolve(obj,source));
+            bindings.push_back({obj.id(),source,slot});
+            return slot;
+        };
 
         // 每个可见实例独立变换，add_mesh 负责把局部索引偏移到全局顶点表。
-        // 只复制工作网格，不修改共享资源。材质和纹理由所有实例复用。
-        for(const auto& object : objects_){
+        // 只复制工作网格，不修改共享资源。原始材质和纹理由所有实例复用。
+        for(const auto& object : world_.objects()){
             if(!object.is_mesh() || !object.is_renderable()) continue;
             const auto* resource = resources_.find(object.mesh_resource());
             if(!resource){
@@ -67,8 +109,12 @@ public:
             mesh instance = resource->geometry;
             transform_mesh(instance,object.world_matrix(),*object.normal_matrix());
             auto ids = resource->triangle_material_ids;
+            // 同一实例中使用相同源材质的面共用一个槽。
+            std::unordered_map<int,int> slots;
             for(int& id : ids){
-                if(id < 0) id = default_material;
+                auto entry = slots.try_emplace(id, -1);
+                if(entry.second) entry.first->second = register_slot(object,id);
+                id = entry.first->second;
             }
             if(!scene.add_mesh(instance,ids)){
                 error_message = "Failed to add mesh instance: " + object.name;
@@ -79,21 +125,14 @@ public:
         // 地面单独收集，不依赖任何 OBJ 实例是否可见。
         mesh world_mesh;
         std::vector<int> material_ids;
-        for(const scene_object& object : objects_){
+        for(const scene_object& object : world_.objects()){
             if(!object.is_solid() || !object.is_renderable()){
                 continue;
             }
 
             const solid_properties& solid = object.solid;
-            const auto& rgb = solid.base_color;
             const auto& world = object.world_matrix();
-
-            material mat = make_pbr_material(
-                color(rgb.x,rgb.y,rgb.z)
-            );
-
-            mat.roughness = solid.roughness;
-            mat.metallic = solid.metallic;
+            const int slot = register_slot(object,-1);
 
             // ================= 球体 =================
             if(solid.type == solid_type::sphere){
@@ -107,7 +146,7 @@ public:
                 if(scene.add_sphere(
                         point3(center.x,center.y,center.z),
                         radius,
-                        mat
+                        slot
                     ) < 0){
                     error_message = "Invalid scene sphere.";
                     return false;
@@ -146,10 +185,7 @@ public:
                     make_corner( 1.0f,-1.0f)
                 );
 
-                const int floor_material = scene.add_material(mat);
-
-                material_ids.push_back(floor_material);
-                material_ids.push_back(floor_material);
+                material_ids.insert(material_ids.end(),2,slot);
             }
         }
 
@@ -178,6 +214,8 @@ public:
         // 全部隐藏时保留天空，空视图的求交循环会直接返回未命中。
         if(scene.shapes().empty()){
             gpu_.release();
+            bindings_.clear();
+            table_.clear();
             light_ = {};
             return true;
         }
@@ -192,6 +230,8 @@ public:
             return false;
         }
 
+        bindings_ = std::move(bindings);
+        table_ = scene.materials();
         light_ = next_light;
         std::printf(
             "CUDA scene rebuilt: %zu shapes,%zu BVH nodes\n",

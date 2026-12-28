@@ -20,8 +20,8 @@ class path_trace_session {
 
 public:
     path_trace_session(const mesh_library& resources,
-                       const std::vector<scene_object>& objects)
-        : scene_(resources,objects){}
+                       const scene& world)
+        : scene_(resources,world){}
 
     const gl_image_texture& image() const {
         return presenter_.image();
@@ -49,7 +49,7 @@ public:
                 error = "Scene rebuild: " + error;
                 return false;
             }
-            cache_.scene_uploaded(request.frame.scene_revision);
+            cache_.scene_uploaded(request.frame);
 
             std::printf(
                 "CUDA scene revision uploaded: %llu\n",
@@ -57,6 +57,13 @@ public:
                     request.frame.scene_revision
                 )
             );
+        }
+        else if(action == trace_action::update_materials){
+            if(!scene_.update_materials(error)){
+                error = "Material upload: " + error;
+                return false;
+            }
+            cache_.scene_uploaded(request.frame);
         }
         if(profile){
             *profile = {};

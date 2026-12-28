@@ -4,7 +4,7 @@
 #include "gl_mesh.hpp"
 #include "gl_program.hpp"
 #include "gl_texture_2d.hpp"
-#include "../../scene/scene_object.hpp"
+#include "../../scene/scene.hpp"
 #include "../../scene/scene_camera.hpp"
 #include "../../loading/obj_loader.hpp"
 #include "../../gpu/texture_cache.hpp"
@@ -61,7 +61,7 @@ public:
                     const std::vector<obj_material>& materials);
     bool upload_mesh(mesh_id id, const std::vector<gl_vertex>& vertices,
                      const std::vector<unsigned int>& indices, const std::vector<int>& face_ids);
-    bool draw(const raster_frame& frame, const std::vector<scene_object>& objects,raster_stats& stats);
+    bool draw(const raster_frame& frame, const scene& world,raster_stats& stats);
     // 只在当前渲染目标存活时借用，交给显示阶段采样。
     GLuint color_texture() const { return target_.color_texture(); }
 };

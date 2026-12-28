@@ -28,7 +28,8 @@
 // 窗口标题区分显示帧率和 CUDA 实际分辨率。
 static void update_title(GLFWwindow* window, const app_state& state, const frame_stats& stats,
                          const raster_stats& draw_stats, const gl_image_texture& cuda_image,
-                         const camera_frame& camera_view, const scene_object* selected) {
+                         const camera_frame& camera_view, const scene_object* selected,
+                         const material_library& materials) {
     const int current_fb_width = camera_view.width;
     const int current_fb_height = camera_view.height;
     char title[512] = {};
@@ -108,6 +109,17 @@ static void update_title(GLFWwindow* window, const app_state& state, const frame
         std::snprintf(info, sizeof(info), " | Le %.2f | Y %.2f", selected->light().intensity,
                       selected->world_position().y);
         caption += info;
+    }
+    if (selected && !selected->is_light()) {
+        const auto edit = materials.get(selected->id());
+        auto label = [](std::optional<float> v) {
+            if (!v) return std::string("orig");
+            char value[16];
+            std::snprintf(value,sizeof(value),"%.2f",*v);
+            return std::string(value);
+        };
+        caption += edit.base_color ? " | Blue" : " | Original RGB";
+        caption += " | Rough " + label(edit.roughness) + " | Metal " + label(edit.metallic);
     }
     char lens_info[48];
     std::snprintf(lens_info, sizeof(lens_info), " | FOV %.1f deg | ", camera_view.lens.fov_degrees);
@@ -362,7 +374,8 @@ int main(int argc, char** argv) {
     companion.rotation.y = math3d::radians(-25.0f);
     companion.scale = {0.60f, 0.60f, 0.60f};
     const auto companion_id = world.add_mesh("Nailong Mini", nailong_mesh_id, companion);
-    if (!companion_id) return 1;
+    // 小模型保留底色贴图，独立使用光滑金属材质。
+    if (!companion_id || !world.set_material_override(companion_id, {std::nullopt,0.18f,1.0f})) return 1;
 
     // 保留原 CUDA 场景的白色球灯参数，两个后端从同一个对象取值。
     transform lamp;
@@ -405,7 +418,7 @@ int main(int argc, char** argv) {
 
     path_trace_session tracer(
         resources,
-        world.objects()
+        world
     );
     const auto& cuda_image = tracer.image();
     double last_time = glfwGetTime();
@@ -476,7 +489,7 @@ int main(int argc, char** argv) {
         path_trace_profile profile{};
         if (!use_cuda) {
             const raster_frame frame_data{snapshot, state.debug_mode};
-            if (!raster.draw(frame_data, world.objects(), draw_stats)) {
+            if (!raster.draw(frame_data, world, draw_stats)) {
                 std::fprintf(stderr, "Raster render failed at %d x %d.\n", width, height);
                 exit_code = 1;
                 break;
@@ -513,6 +526,14 @@ int main(int argc, char** argv) {
                 const size_t triangles = resources.find(nailong_mesh_id)->geometry.triangle_count();
                 if (tracer.shape_count() != instances * triangles + 5 + lit) return 1;
                 if (!lit) return 0;
+                if (both && !world.materials().get(nailong_id).roughness) {
+                    input_frame edit{};
+                    edit.keys_pressed[to_index(key_code::K)] = true;
+                    editor.update(world,edit,dt);
+                    if (!world.materials().get(nailong_id).roughness) return 1;
+                    state.mode = render_mode::rasterization;
+                    continue;
+                }
                 const auto target = both ? companion_id : lamp_id;
                 // 模拟用户切到下一实例，单纯选中不应让 CUDA 缓存失效。
                 const auto revision = world.revision();
@@ -556,7 +577,7 @@ int main(int argc, char** argv) {
         }
         if (stats.update(glfwGetTime()) || refresh_title) {
             update_title(window, state, stats, draw_stats, cuda_image, snapshot.camera,
-                         editor.selected().selected_object(world));
+                         editor.selected().selected_object(world), world.materials());
             refresh_title = false;
         }
     }
