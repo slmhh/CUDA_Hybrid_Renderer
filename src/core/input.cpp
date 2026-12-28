@@ -152,6 +152,7 @@ bool input::map_mouse_button(int glfw_button,mouse_button& out){
 bool input::map_key(int glfw_key,key_code& out){
     switch(glfw_key){
         case GLFW_KEY_ESCAPE:   out = key_code::ESCAPE; return true;
+        case GLFW_KEY_F1:       out = key_code::F1;     return true;
         case GLFW_KEY_Q:        out = key_code::Q;      return true;
         case GLFW_KEY_W:        out = key_code::W;      return true;
         case GLFW_KEY_E:        out = key_code::E;      return true;

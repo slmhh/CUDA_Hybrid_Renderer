@@ -8,6 +8,7 @@ struct GLFWwindow;
 
 enum class key_code : size_t {
     ESCAPE,
+    F1,
     R,
     W,
     A,

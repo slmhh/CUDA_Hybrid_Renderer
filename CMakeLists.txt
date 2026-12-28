@@ -33,6 +33,20 @@ target_link_libraries(path_tracer PUBLIC bvh)
 
 add_library(window STATIC src/platform/gl_window.cpp src/core/input.cpp)
 target_link_libraries(window PUBLIC glfw GLEW::GLEW OpenGL::GL)
+
+# Dear ImGui v1.91.9b。GLFW 处理平台输入，OpenGL3 提交绘制命令。
+set(imgui_dir third_party/imgui)
+add_library(imgui STATIC
+    ${imgui_dir}/imgui.cpp
+    ${imgui_dir}/imgui_draw.cpp
+    ${imgui_dir}/imgui_tables.cpp
+    ${imgui_dir}/imgui_widgets.cpp
+    ${imgui_dir}/backends/imgui_impl_glfw.cpp
+    ${imgui_dir}/backends/imgui_impl_opengl3.cpp)
+target_include_directories(imgui PUBLIC ${imgui_dir})
+target_link_libraries(imgui PRIVATE glfw OpenGL::GL ${CMAKE_DL_LIBS})
+add_library(editor_ui STATIC src/editor/editor_ui.cpp)
+target_link_libraries(editor_ui PRIVATE imgui)
 add_library(gl_passes STATIC
     src/rendering/rasterizer/raster_renderer.cpp
     src/rendering/display/post_process_pass.cpp)
@@ -60,7 +74,7 @@ target_link_libraries(many_spheres PRIVATE path_tracer)
 target_link_libraries(triangle_mesh_path_trace PRIVATE path_tracer asset_loader)
 target_link_libraries(nailong_obj_path_trace PRIVATE path_tracer asset_loader)
 target_link_libraries(glfw_windows PRIVATE window)
-target_link_libraries(nailong_gl PRIVATE path_tracer asset_loader gl_passes)
+target_link_libraries(nailong_gl PRIVATE path_tracer asset_loader gl_passes editor_ui)
 
 # 使用目标路径启动，避免误运行旧脚本留下的同名程序。
 add_custom_target(run
@@ -98,7 +112,7 @@ if(BUILD_TESTING)
         test_path_lighting.cu
         test_mesh_transform.cu
     )
-    set(integration_sources test_window.cpp test_scene.cu test_loader.cu
+    set(integration_sources test_window.cpp test_editor_ui.cpp test_scene.cu test_loader.cu
                             test_resources.cu test_instance_material.cu test_integrator.cu test_odr.cu)
     set(test_targets)
     foreach(group IN ITEMS unit integration)
@@ -111,6 +125,7 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
     target_link_libraries(test_window PRIVATE gl_passes)
+    target_link_libraries(test_editor_ui PRIVATE editor_ui imgui window)
     foreach(name IN ITEMS test_scene test_bvh test_path_lighting)
         target_link_libraries(${name} PRIVATE bvh)
     endforeach()

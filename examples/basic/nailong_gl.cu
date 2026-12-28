@@ -8,6 +8,7 @@
 #include "../../src/core/frame_stats.hpp"
 #include "../../src/scene/scene.hpp"
 #include "../../src/editor/object_controls.hpp"
+#include "../../src/editor/editor_ui.hpp"
 
 #include "../../src/platform/gl_window.hpp"
 #include "../../src/rendering/rasterizer/raster_renderer.hpp"
@@ -307,6 +308,11 @@ int main(int argc, char** argv) {
     }
     GLFWwindow* window = context.get();
     app_input.attach(window);
+    editor_ui ui;
+    if (!benchmark && !ui.initialize(window)) {
+        std::fprintf(stderr, "Dear ImGui initialization failed.\n");
+        return 1;
+    }
 
     const demo_settings demo{};
     scene world(demo.view);
@@ -444,6 +450,11 @@ int main(int argc, char** argv) {
         const float dt = static_cast<float>(std::min(now - last_time, 0.1));
         last_time = now;
 
+        const bool prepare_ui = !benchmark && !state.benchmarking() && width > 0 && height > 0;
+        if (prepare_ui) {
+            const auto* selected = editor.selected().selected_object(world);
+            ui.prepare(frame, state, selected ? selected->name.c_str() : nullptr);
+        }
         const auto old_mode = state.mode;
         const bool old_vsync = state.vsync_enabled;
         const auto action = state.update(frame, dt, world.active_camera(), window_height, width, height);
@@ -513,6 +524,11 @@ int main(int argc, char** argv) {
         post.draw(texture, {0, 0, width, height},
                   {state.exposure_ev, state.tone_mapping_enabled, use_cuda, use_cuda ? 0 : state.debug_mode});
         ++draw_stats.draw_calls;
+        // 在最终显示空间叠加面板，性能采样帧跳过 UI 提交。
+        if (prepare_ui && action == frame_action::draw) {
+            const bool drew_ui = ui.draw();
+            if (smoke && !drew_ui) return 1;
+        }
         if ((benchmark || smoke) && glGetError() != GL_NO_ERROR) return 1;
         glfwSwapBuffers(window);
         if (smoke) {
